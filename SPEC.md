@@ -21,13 +21,25 @@ LP shares are recorded in DEX state and are nontransferable in v1. They are clai
 
 ## 3. Carrier and authorization
 
-The DEX uses a distinct versioned `CATD` record in one zero-value transparent `OP_RETURN` output with a single direct data push. The final binary layout must fit the current direct-push and transaction-builder limits. A transaction with zero or more than one syntactically valid DEX record is inert for DEX purposes. A transaction containing both a valid CATE-20 record and a valid DEX record is inert for **both** protocols, preventing disagreement about which transition to apply.
+The DEX uses a distinct versioned `CATD` record in one zero-value transparent `OP_RETURN` output with a single direct data push. Every v1 payload is at most 58 bytes. A transaction with zero or more than one syntactically valid DEX record is inert for DEX purposes. A transaction containing both a valid CATE-20 record and a valid DEX record is inert for **both** protocols, preventing disagreement about which transition to apply.
 
 The owner is the HASH160 of the compressed public key in the first transparent input. That input must spend a P2PKH output to the same HASH160 and use `SIGHASH_ALL`, as in CATE-20 v3. This binds the owner signature to every transaction output, including the DEX record. The owner must have a spendable native CATE UTXO to pay the chain fee, but native CATE is never deposited into the pool.
 
 Every operation contains the owner's next CATE-20 account nonce. A successful DEX operation consumes that nonce; an inert operation consumes nothing. Existing CATE-20 transfers and DEX operations share the same nonce sequence. A height deadline is also encoded. An operation is inert if mined after its deadline. A deadline is inclusive at its encoded block height. A wallet must choose a deadline that allows for ordinary confirmation delay; the deadline is not a promise of inclusion.
 
-The proposed operations are `create`, `add`, `remove`, and `swap-exact-in`. They encode the ordered ticker tuple, nonce, deadline, and the amounts or limits described below. The exact opcode and byte offsets are reserved for a later encoding appendix and must be frozen before implementation or activation. No implementation should infer an opcode from this prose.
+The operations are `create`, `add`, `remove`, and `swap-exact-in`. All integers are unsigned big-endian. An integer field must use its exact width; a ticker is uppercase ASCII followed by zero padding to eight bytes. Reject extra bytes, noncanonical padding, zero values in positive-only fields, an unordered pair, and unknown versions or opcodes.
+
+| Offset | Bytes | Field |
+| --- | ---: | --- |
+| 0 | 4 | ASCII `CATD` |
+| 4 | 1 | Version `01` |
+| 5 | 1 | Opcode: create `01`, add `02`, remove `03`, swap exact input `04` |
+| 6 | 8 | `token0` |
+| 14 | 8 | `token1` |
+| 22 | 8 | Owner's next CATE-20 nonce |
+| 30 | 4 | Inclusive expiry block height |
+
+For create and add, offsets 34, 42, and 50 are `amount0`, `amount1`, and `minShares`, each u64; total payload length is 58. For remove, these positions are `shares`, `min0`, and `min1`, also totaling 58 bytes. For swap, byte 34 is direction (`00` means token0 input, `01` means token1 input); offsets 35 and 43 are u64 `amountIn` and `minOut`; total length is 51 bytes. All amount and share fields are positive except remove's `min0` and `min1`, which may be zero. Reject every other length.
 
 ## 4. Pool creation
 
@@ -89,4 +101,4 @@ Before activation, publish byte-level records and expected state roots for creat
 
 ## 10. Launch decisions still open
 
-This draft fixes the v1 economic arithmetic but **does not authorize a network launch**. The following must be frozen in a versioned encoding appendix: exact binary record bytes and limits, network genesis and activation height, canonical transaction classification shared with the existing CATE-20 indexer, state snapshot format, and independent implementation vectors. Review initial-price manipulation, transaction ordering, small-pool price impact, chain reorganizations, and wallet recovery. Public liquidity requires independent security review and a funded testnet rehearsal.
+This draft fixes the v1 economic arithmetic and byte layout but **does not authorize a network launch**. The following remain open: network genesis and activation height, independent implementation vectors and state roots, and an agreed state snapshot format. Review initial-price manipulation, transaction ordering, small-pool price impact, chain reorganizations, and wallet recovery. Public liquidity requires independent security review and a funded testnet rehearsal.
