@@ -28,7 +28,6 @@ function fixture() {
     if (method === 'getblockhash') return args[0] === 0 ? genesis : hash;
     if (method === 'getblockcount') return 100;
     if (method === 'validateaddress') return { isvalid: true, scriptPubKey: script };
-    if (method === 'decoderawtransaction') return tx;
     if (method === 'getrawtransaction') return { vout: [{ valueZat: 10000,
       scriptPubKey: { hex: script } }] };
     if (method === 'gettxout') return { confirmations: 10, scriptPubKey: { hex: script } };
@@ -38,13 +37,28 @@ function fixture() {
   const relay = { async status() { return { network: 'devnet', scannedHeight: 100,
     scannedHash: hash }; }, async get() { return { network: 'devnet',
     scannedHeight: 100, nextNonce: '4' }; } };
-  return { node, relay, calls, tx };
+  const decode = async rawHex => {
+    assert.equal(rawHex, input.rawHex);
+    calls.push('decode_transaction');
+    return tx;
+  };
+  return { node, relay, decode, calls, tx };
 }
 
 test('submits a matching intent after checking the relay nonce and seller anchor', async () => {
   const f = fixture();
   assert.deepEqual(await submitIntent(f, input), { txid });
   assert.equal(f.calls.filter(call => call === 'sendrawtransaction').length, 1);
+});
+
+test('decodes an unbroadcast intent locally when the node lacks decoderawtransaction', async () => {
+  const f = fixture();
+  f.decode = async rawHex => {
+    assert.equal(rawHex, input.rawHex);
+    return f.tx;
+  };
+  assert.deepEqual(await submitIntent(f, input), { txid });
+  assert.equal(f.calls.includes('decoderawtransaction'), false);
 });
 
 test('rejects a stale nonce before node broadcast', async () => {

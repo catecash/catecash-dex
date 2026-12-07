@@ -54,6 +54,20 @@ export async function verifyWithWriter(binary, request) {
     child.stdin.end(JSON.stringify(request));
   });
 }
+export async function decodeWithWriter(binary, rawHex) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, [], { stdio: ['pipe', 'pipe', 'pipe'], timeout: 15_000 });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; if (stdout.length > 220_000) child.kill(); });
+    child.stderr.on('data', chunk => { stderr += chunk; if (stderr.length > 1024) child.kill(); });
+    child.on('error', reject);
+    child.on('close', code => {
+      if (code !== 0) return reject(Error(`transaction decoder rejected: ${stderr.trim().slice(0, 200)}`));
+      try { resolve(JSON.parse(stdout)); } catch { reject(Error('invalid decoder response')); }
+    });
+    child.stdin.end(JSON.stringify({ operation: 'decode_transaction', raw_hex: rawHex }));
+  });
+}
 async function body(request) {
   let data = '';
   for await (const chunk of request) {
@@ -128,6 +142,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   const book = new OfferBook({ node: new NodeRpc(NODE_RPC_URL, NODE_RPC_AUTH_FILE),
     relay: new Relay(RELAY_URL), path: OFFER_DB,
     verify: request => verifyWithWriter(WRITER_BIN, request) });
+  book.decode = rawHex => decodeWithWriter(WRITER_BIN, rawHex);
   await book.load();
   makeServer(book).listen(Number(process.env.PORT ?? 8090), process.env.HOST ?? '127.0.0.1');
 }

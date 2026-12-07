@@ -30,7 +30,7 @@ function inputOwner(scriptHex) {
   return createHash('ripemd160').update(createHash('sha256').update(pubkey).digest()).digest('hex');
 }
 
-export async function submitIntent({ node, relay }, input) {
+export async function submitIntent({ node, relay, decode }, input) {
   if (!input || Object.keys(input).sort().join(',') !== 'anchorCatemoto,rawHex,source,terms' ||
       typeof input.source !== 'string' || typeof input.rawHex !== 'string' ||
       input.rawHex.length > 16_000 || input.rawHex.length % 2 || !RAW_HEX.test(input.rawHex) ||
@@ -45,7 +45,7 @@ export async function submitIntent({ node, relay }, input) {
     node.call('getblockhash', [0]), node.call('getblockcount'),
     node.call('validateaddress', [input.source]), relay.status(),
     relay.get(`/balance/${encodeURIComponent(input.source)}`),
-    node.call('decoderawtransaction', [input.rawHex]),
+    decode(input.rawHex),
   ]);
   if (genesis !== DEVNET_GENESIS) throw fail('wrong_network');
   if (!Number.isSafeInteger(tip) || tip < 1) throw fail('node_unavailable');
