@@ -41,7 +41,9 @@ function fixture() {
   } };
   const relay = { async status() { return { network: 'devnet', scannedHeight: 100,
     scannedHash: hash }; }, async get() { return { network: 'devnet',
-    scannedHeight: 100, nextNonce: '4' }; } };
+    scannedHeight: 100, nextNonce: '4' }; }, async state() { return {
+      scannedHeight: 100, scannedHash: hash, state: { activeIntents: {}, intents: {} },
+    }; } };
   const decode = async rawHex => {
     assert.equal(rawHex, input.rawHex);
     calls.push('decode_transaction');
@@ -71,6 +73,27 @@ test('rejects a stale nonce before node broadcast', async () => {
   await assert.rejects(submitIntent(f, { ...input, terms: { ...terms, nonce: '5' } }),
     { code: 'stale_nonce' });
   assert.equal(f.calls.includes('sendrawtransaction'), false);
+});
+
+test('rejects a competing same-ticker intent before node broadcast', async () => {
+  const f = fixture();
+  const id = `${hash}:1`;
+  f.relay.state = async () => ({ scannedHeight: 100, scannedHash: hash, state: {
+    activeIntents: { [`${owner}:CAT`]: id },
+    intents: { [id]: { seller: owner, ticker: 'CAT', status: 'accepted', expiryHeight: 150 } },
+  } });
+  await assert.rejects(submitIntent(f, input), { code: 'active_intent' });
+  assert.equal(f.calls.includes('sendrawtransaction'), false);
+});
+
+test('allows a new intent after the prior intent expires', async () => {
+  const f = fixture();
+  const id = `${hash}:1`;
+  f.relay.state = async () => ({ scannedHeight: 100, scannedHash: hash, state: {
+    activeIntents: { [`${owner}:CAT`]: id },
+    intents: { [id]: { seller: owner, ticker: 'CAT', status: 'accepted', expiryHeight: 100 } },
+  } });
+  assert.deepEqual(await submitIntent(f, input), { txid });
 });
 
 test('rejects a bad seller address checksum before node broadcast', async () => {

@@ -62,10 +62,11 @@ export async function submitIntent({ node, relay, decode }, input) {
   let record;
   try { record = encodeIntent(input.terms); }
   catch { throw fail('invalid_intent_terms'); }
-  const [genesis, tip, address, relayStatus, balance, tx] = await Promise.all([
+  const [genesis, tip, address, relayStatus, balance, snapshot, tx] = await Promise.all([
     node.call('getblockhash', [0]), node.call('getblockcount'),
     node.call('validateaddress', [input.source]), relay.status(),
     relay.get(`/balance/${encodeURIComponent(input.source)}`),
+    relay.state(),
     decode(input.rawHex),
   ]);
   if (genesis !== DEVNET_GENESIS) throw fail('wrong_network');
@@ -73,12 +74,18 @@ export async function submitIntent({ node, relay, decode }, input) {
   if (relayStatus?.error || relayStatus?.network !== 'devnet' ||
       relayStatus.scannedHeight !== tip || relayStatus.scannedHash !==
         await node.call('getblockhash', [tip]) ||
-      balance?.network !== 'devnet' || balance.scannedHeight !== tip)
+      balance?.network !== 'devnet' || balance.scannedHeight !== tip ||
+      snapshot?.scannedHeight !== tip || snapshot.scannedHash !== relayStatus.scannedHash ||
+      !snapshot.state?.activeIntents || !snapshot.state?.intents)
     throw fail('relay_stale');
   if (balance.nextNonce !== input.terms.nonce) throw fail('stale_nonce');
   if (!address?.isvalid || address.address !== input.source || address.isscript !== false)
     throw fail('invalid_seller');
   const script = sellerScript(input.source);
+  const activeId = snapshot.state.activeIntents[`${script.slice(6, 46)}:${input.terms.ticker}`];
+  const active = snapshot.state.intents[activeId];
+  if (active?.status === 'accepted' && active.expiryHeight > tip)
+    throw fail('active_intent');
   if (!Number.isSafeInteger(Number(input.terms.expiryHeight)) ||
       Number(input.terms.expiryHeight) <= tip ||
       !Number.isSafeInteger(tx?.expiryheight) || tx.expiryheight <= tip ||

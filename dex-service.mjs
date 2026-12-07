@@ -123,7 +123,7 @@ export function makeServer(book) {
         'intent_not_listed', 'intent_offer_mismatch', 'intent_chain_mismatch',
         'wrong_intent_anchor', 'wrong_seller_coin', 'seller_prevout_mismatch',
         'seller_outpoint_spent', 'invalid_intent_request', 'invalid_intent_terms',
-        'invalid_anchor', 'stale_nonce', 'invalid_seller', 'invalid_seller_signature',
+        'invalid_anchor', 'stale_nonce', 'active_intent', 'invalid_seller', 'invalid_seller_signature',
         'intent_expired',
         'intent_transaction_mismatch', 'seller_funding_invalid', 'intent_fee_invalid',
         'broadcast_unknown', 'node_rejected', 'wrong_network']);
