@@ -1,6 +1,6 @@
 # CATE-20 DEX v1: draft specification
 
-**Status:** design draft, not active on any Catecash network. A reference parser and reducer are installed with activation disabled; no pool exists. This document defines a constant-product AMM for pairs of version 3 CATE-20 tokens. It does not trade native CATE, shielded assets, legacy CATE-20 tokens, or assets on another chain.
+**Status:** historical, inactive AMM draft. The [DEX roadmap direction](DEX_DIRECTION.md) is now standing CATE-20 sale offers with native CATE payment and requires atomic node-enforced settlement. This two-CATE-20 pool design is superseded for DEX work. Its reference parser and reducer remain installed with activation disabled; no pool exists. This document defines a constant-product AMM for pairs of version 3 CATE-20 tokens. It does not trade native CATE, shielded assets, legacy CATE-20 tokens, or assets on another chain.
 
 ## 1. Execution and trust boundary
 
