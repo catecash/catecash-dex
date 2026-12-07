@@ -99,6 +99,8 @@ export function makeServer(book) {
       }
       return send(404, { error: 'not_found' });
     } catch (e) {
+      if (request.method === 'POST' && url.pathname === '/intents')
+        console.warn('DEX intent rejected', e?.code ?? 'unexpected');
       const publicErrors = new Set(['invalid_sale', 'invalid_coin', 'invalid_seller', 'offer_expired',
         'relay_stale', 'relay_sale_inert', 'prevout_mismatch', 'outpoint_spent', 'offer_too_large',
         'offer_not_found', 'offer_not_open', 'invalid_raw_transaction', 'invalid_buyer', 'self_trade',
