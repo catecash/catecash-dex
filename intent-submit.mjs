@@ -16,6 +16,27 @@ function amount(value) {
   return parsed;
 }
 
+function sellerScript(address) {
+  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  if (typeof address !== 'string' || !address) throw fail('invalid_seller');
+  let value = 0n;
+  for (const character of address) {
+    const digit = alphabet.indexOf(character);
+    if (digit < 0) throw fail('invalid_seller');
+    value = value * 58n + BigInt(digit);
+  }
+  let hex = value.toString(16);
+  if (hex.length % 2) hex = `0${hex}`;
+  const zeros = address.match(/^1*/)[0].length;
+  const bytes = Buffer.concat([Buffer.alloc(zeros), Buffer.from(value === 0n ? '' : hex, 'hex')]);
+  if (bytes.length !== 26 || bytes.subarray(0, 2).toString('hex') !== '1fc0')
+    throw fail('invalid_seller');
+  const checksum = createHash('sha256').update(
+    createHash('sha256').update(bytes.subarray(0, 22)).digest()).digest();
+  if (!checksum.subarray(0, 4).equals(bytes.subarray(22))) throw fail('invalid_seller');
+  return `76a914${bytes.subarray(2, 22).toString('hex')}88ac`;
+}
+
 function inputOwner(scriptHex) {
   if (typeof scriptHex !== 'string' || !RAW_HEX.test(scriptHex))
     throw fail('invalid_seller_signature');
@@ -55,9 +76,9 @@ export async function submitIntent({ node, relay, decode }, input) {
       balance?.network !== 'devnet' || balance.scannedHeight !== tip)
     throw fail('relay_stale');
   if (balance.nextNonce !== input.terms.nonce) throw fail('stale_nonce');
-  if (!address?.isvalid || !/^76a914[0-9a-f]{40}88ac$/i.test(address.scriptPubKey))
+  if (!address?.isvalid || address.address !== input.source || address.isscript !== false)
     throw fail('invalid_seller');
-  const script = address.scriptPubKey.toLowerCase();
+  const script = sellerScript(input.source);
   if (!Number.isSafeInteger(Number(input.terms.expiryHeight)) ||
       Number(input.terms.expiryHeight) <= tip ||
       !Number.isSafeInteger(tx?.expiryheight) || tx.expiryheight <= tip ||
