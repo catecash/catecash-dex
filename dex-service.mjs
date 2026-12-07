@@ -111,6 +111,8 @@ export function makeServer(book) {
         'intent_expired',
         'intent_transaction_mismatch', 'seller_funding_invalid', 'intent_fee_invalid',
         'broadcast_unknown', 'node_rejected', 'wrong_network']);
+      if (!publicErrors.has(e?.code))
+        console.error('unexpected DEX request failure', e?.name, e?.message);
       return send(e.code === 'offer_not_found' ? 404 : 400,
         { error: publicErrors.has(e.code) ? e.code : 'request_rejected' });
     }
