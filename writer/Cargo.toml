@@ -1,0 +1,21 @@
+[package]
+name = "catecash-standing-sale-writer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+zcash_protocol = "=0.11.0"
+zcash_primitives = { version = "=0.31.0", default-features = false, features = ["std", "circuits", "transparent-inputs"] }
+zcash_transparent = { version = "=0.11.0", features = ["transparent-inputs"] }
+zcash_script = "=0.6.1"
+secp256k1 = "0.33"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+
+[patch.crates-io]
+zcash_address = { path = "../../catecash-zebra/vendor/zcash_address" }
+zcash_protocol = { path = "../../catecash-zebra/vendor/zcash_protocol" }
+zcash_primitives = { path = "../../catecash-zebra/vendor/zcash_primitives" }
+zcash_transparent = { path = "../../catecash-zebra/vendor/zcash_transparent" }
