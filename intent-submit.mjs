@@ -16,6 +16,27 @@ function amount(value) {
   return parsed;
 }
 
+function sellerScript(address) {
+  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  if (typeof address !== 'string' || !address) throw fail('invalid_seller');
+  let value = 0n;
+  for (const character of address) {
+    const digit = alphabet.indexOf(character);
+    if (digit < 0) throw fail('invalid_seller');
+    value = value * 58n + BigInt(digit);
+  }
+  let hex = value.toString(16);
+  if (hex.length % 2) hex = `0${hex}`;
+  const zeros = address.match(/^1*/)[0].length;
+  const bytes = Buffer.concat([Buffer.alloc(zeros), Buffer.from(value === 0n ? '' : hex, 'hex')]);
+  if (bytes.length !== 26 || bytes.subarray(0, 2).toString('hex') !== '1fc0')
+    throw fail('invalid_seller');
+  const checksum = createHash('sha256').update(
+    createHash('sha256').update(bytes.subarray(0, 22)).digest()).digest();
+  if (!checksum.subarray(0, 4).equals(bytes.subarray(22))) throw fail('invalid_seller');
+  return `76a914${bytes.subarray(2, 22).toString('hex')}88ac`;
+}
+
 function inputOwner(scriptHex) {
   if (typeof scriptHex !== 'string' || !RAW_HEX.test(scriptHex))
     throw fail('invalid_seller_signature');
@@ -30,7 +51,7 @@ function inputOwner(scriptHex) {
   return createHash('ripemd160').update(createHash('sha256').update(pubkey).digest()).digest('hex');
 }
 
-export async function submitIntent({ node, relay }, input) {
+export async function submitIntent({ node, relay, decode }, input) {
   if (!input || Object.keys(input).sort().join(',') !== 'anchorCatemoto,rawHex,source,terms' ||
       typeof input.source !== 'string' || typeof input.rawHex !== 'string' ||
       input.rawHex.length > 16_000 || input.rawHex.length % 2 || !RAW_HEX.test(input.rawHex) ||
@@ -41,23 +62,30 @@ export async function submitIntent({ node, relay }, input) {
   let record;
   try { record = encodeIntent(input.terms); }
   catch { throw fail('invalid_intent_terms'); }
-  const [genesis, tip, address, relayStatus, balance, tx] = await Promise.all([
+  const [genesis, tip, address, relayStatus, balance, snapshot, tx] = await Promise.all([
     node.call('getblockhash', [0]), node.call('getblockcount'),
     node.call('validateaddress', [input.source]), relay.status(),
     relay.get(`/balance/${encodeURIComponent(input.source)}`),
-    node.call('decoderawtransaction', [input.rawHex]),
+    relay.state(),
+    decode(input.rawHex),
   ]);
   if (genesis !== DEVNET_GENESIS) throw fail('wrong_network');
   if (!Number.isSafeInteger(tip) || tip < 1) throw fail('node_unavailable');
   if (relayStatus?.error || relayStatus?.network !== 'devnet' ||
       relayStatus.scannedHeight !== tip || relayStatus.scannedHash !==
         await node.call('getblockhash', [tip]) ||
-      balance?.network !== 'devnet' || balance.scannedHeight !== tip)
+      balance?.network !== 'devnet' || balance.scannedHeight !== tip ||
+      snapshot?.scannedHeight !== tip || snapshot.scannedHash !== relayStatus.scannedHash ||
+      !snapshot.state?.activeIntents || !snapshot.state?.intents)
     throw fail('relay_stale');
   if (balance.nextNonce !== input.terms.nonce) throw fail('stale_nonce');
-  if (!address?.isvalid || !/^76a914[0-9a-f]{40}88ac$/i.test(address.scriptPubKey))
+  if (!address?.isvalid || address.address !== input.source || address.isscript !== false)
     throw fail('invalid_seller');
-  const script = address.scriptPubKey.toLowerCase();
+  const script = sellerScript(input.source);
+  const activeId = snapshot.state.activeIntents[`${script.slice(6, 46)}:${input.terms.ticker}`];
+  const active = snapshot.state.intents[activeId];
+  if (active?.status === 'accepted' && active.expiryHeight > tip)
+    throw fail('active_intent');
   if (!Number.isSafeInteger(Number(input.terms.expiryHeight)) ||
       Number(input.terms.expiryHeight) <= tip ||
       !Number.isSafeInteger(tx?.expiryheight) || tx.expiryheight <= tip ||

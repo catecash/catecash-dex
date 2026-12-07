@@ -105,6 +105,19 @@ test('confirmed native fill without matching relay application is never complete
   assert.equal((await f.book.refresh(intentTxid)).status, 'spent');
 });
 
+test('an open intent offer recovers from relay lag and reports spent seller funding', async () => {
+  const f = await fixture();
+  await f.book.listIntent(intentTxid);
+  await f.book.createIntent(offer);
+  f.setRelayHeight(49);
+  assert.equal((await f.book.refresh(intentTxid)).status, 'stale');
+  f.setRelayHeight(50);
+  assert.equal((await f.book.refresh(intentTxid)).status, 'open');
+  f.setLive(false);
+  assert.equal((await f.book.refresh(intentTxid)).status, 'spent');
+  assert.equal(f.book.list().find(row => row.id === intentTxid).status, 'spent');
+});
+
 test('stale relay and spent funding prevent submission through HTTP', async () => {
   const f = await fixture();
   const server = makeServer(f.book);

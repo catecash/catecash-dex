@@ -54,6 +54,20 @@ export async function verifyWithWriter(binary, request) {
     child.stdin.end(JSON.stringify(request));
   });
 }
+export async function decodeWithWriter(binary, rawHex) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, [], { stdio: ['pipe', 'pipe', 'pipe'], timeout: 15_000 });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; if (stdout.length > 220_000) child.kill(); });
+    child.stderr.on('data', chunk => { stderr += chunk; if (stderr.length > 1024) child.kill(); });
+    child.on('error', reject);
+    child.on('close', code => {
+      if (code !== 0) return reject(Error(`transaction decoder rejected: ${stderr.trim().slice(0, 200)}`));
+      try { resolve(JSON.parse(stdout)); } catch { reject(Error('invalid decoder response')); }
+    });
+    child.stdin.end(JSON.stringify({ operation: 'decode_transaction', raw_hex: rawHex }));
+  });
+}
 async function body(request) {
   let data = '';
   for await (const chunk of request) {
@@ -99,6 +113,8 @@ export function makeServer(book) {
       }
       return send(404, { error: 'not_found' });
     } catch (e) {
+      if (request.method === 'POST' && url.pathname === '/intents')
+        console.warn('DEX intent rejected', e?.code ?? 'unexpected', e?.message);
       const publicErrors = new Set(['invalid_sale', 'invalid_coin', 'invalid_seller', 'offer_expired',
         'relay_stale', 'relay_sale_inert', 'prevout_mismatch', 'outpoint_spent', 'offer_too_large',
         'offer_not_found', 'offer_not_open', 'invalid_raw_transaction', 'invalid_buyer', 'self_trade',
@@ -107,10 +123,12 @@ export function makeServer(book) {
         'intent_not_listed', 'intent_offer_mismatch', 'intent_chain_mismatch',
         'wrong_intent_anchor', 'wrong_seller_coin', 'seller_prevout_mismatch',
         'seller_outpoint_spent', 'invalid_intent_request', 'invalid_intent_terms',
-        'invalid_anchor', 'stale_nonce', 'invalid_seller', 'invalid_seller_signature',
+        'invalid_anchor', 'stale_nonce', 'active_intent', 'invalid_seller', 'invalid_seller_signature',
         'intent_expired',
         'intent_transaction_mismatch', 'seller_funding_invalid', 'intent_fee_invalid',
         'broadcast_unknown', 'node_rejected', 'wrong_network']);
+      if (!publicErrors.has(e?.code))
+        console.error('unexpected DEX request failure', e?.name, e?.message);
       return send(e.code === 'offer_not_found' ? 404 : 400,
         { error: publicErrors.has(e.code) ? e.code : 'request_rejected' });
     }
@@ -124,6 +142,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   const book = new OfferBook({ node: new NodeRpc(NODE_RPC_URL, NODE_RPC_AUTH_FILE),
     relay: new Relay(RELAY_URL), path: OFFER_DB,
     verify: request => verifyWithWriter(WRITER_BIN, request) });
+  book.decode = rawHex => decodeWithWriter(WRITER_BIN, rawHex);
   await book.load();
   makeServer(book).listen(Number(process.env.PORT ?? 8090), process.env.HOST ?? '127.0.0.1');
 }
