@@ -1,0 +1,130 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { encodeIntent } from './intent-record.mjs';
+import { submitIntent } from './intent-submit.mjs';
+import { makeServer } from './dex-service.mjs';
+
+const genesis = '6b9c4d783359202111571c123309b2c0511d1bf9036f74dee4921f04e1f0a9cf';
+const hash = 'ab'.repeat(32);
+const txid = 'cd'.repeat(32);
+const source = 'seller-address';
+const pubkey = Buffer.from(`02${'11'.repeat(32)}`, 'hex');
+const owner = createHash('ripemd160').update(createHash('sha256').update(pubkey).digest()).digest('hex');
+const script = `76a914${owner}88ac`;
+const terms = { ticker: 'CAT', amount: '1', nonce: '4', priceCatemoto: '5000', expiryHeight: '200' };
+const input = { source, terms, anchorCatemoto: '2000', rawHex: 'abcd' };
+
+function fixture() {
+  const calls = [];
+  const tx = { txid, expiryheight: 150, vin: [{ txid: hash, vout: 0,
+    scriptSig: { hex: `08${'30'.repeat(8)}21${pubkey.toString('hex')}` } }], vout: [
+    { valueZat: 0, scriptPubKey: { hex: `6a33${encodeIntent(terms).toString('hex')}` } },
+    { valueZat: 2000, scriptPubKey: { hex: script } },
+    { valueZat: 4000, scriptPubKey: { hex: script } },
+  ] };
+  const node = { async call(method, args) {
+    calls.push(method);
+    if (method === 'getblockhash') return args[0] === 0 ? genesis : hash;
+    if (method === 'getblockcount') return 100;
+    if (method === 'validateaddress') return { isvalid: true, scriptPubKey: script };
+    if (method === 'decoderawtransaction') return tx;
+    if (method === 'getrawtransaction') return { vout: [{ valueZat: 10000,
+      scriptPubKey: { hex: script } }] };
+    if (method === 'gettxout') return { confirmations: 10, scriptPubKey: { hex: script } };
+    if (method === 'sendrawtransaction') return txid;
+    throw Error(`unexpected RPC ${method}`);
+  } };
+  const relay = { async status() { return { network: 'devnet', scannedHeight: 100,
+    scannedHash: hash }; }, async get() { return { network: 'devnet',
+    scannedHeight: 100, nextNonce: '4' }; } };
+  return { node, relay, calls, tx };
+}
+
+test('submits a matching intent after checking the relay nonce and seller anchor', async () => {
+  const f = fixture();
+  assert.deepEqual(await submitIntent(f, input), { txid });
+  assert.equal(f.calls.filter(call => call === 'sendrawtransaction').length, 1);
+});
+
+test('rejects a stale nonce before node broadcast', async () => {
+  const f = fixture();
+  await assert.rejects(submitIntent(f, { ...input, terms: { ...terms, nonce: '5' } }),
+    { code: 'stale_nonce' });
+  assert.equal(f.calls.includes('sendrawtransaction'), false);
+});
+
+test('rejects a relay snapshot behind the node before broadcast', async () => {
+  const f = fixture();
+  f.relay.status = async () => ({ network: 'devnet', scannedHeight: 99, scannedHash: hash });
+  await assert.rejects(submitIntent(f, input), { code: 'relay_stale' });
+  assert.equal(f.calls.includes('sendrawtransaction'), false);
+});
+
+test('rejects a changed anchor before node broadcast', async () => {
+  const f = fixture();
+  await assert.rejects(submitIntent(f, { ...input, anchorCatemoto: '3000' }),
+    { code: 'intent_transaction_mismatch' });
+  assert.equal(f.calls.includes('sendrawtransaction'), false);
+});
+
+test('rejects malformed terms before node broadcast', async () => {
+  const f = fixture();
+  await assert.rejects(submitIntent(f, { ...input, terms: { ...terms, ticker: 'cat' } }),
+    { code: 'invalid_intent_terms' });
+  assert.equal(f.calls.includes('sendrawtransaction'), false);
+});
+
+test('rejects funding from another seller before node broadcast', async () => {
+  const f = fixture();
+  f.tx.vin[0].scriptSig.hex = `08${'30'.repeat(8)}21${'03'.repeat(33)}`;
+  await assert.rejects(submitIntent(f, input), { code: 'intent_transaction_mismatch' });
+  assert.equal(f.calls.includes('sendrawtransaction'), false);
+});
+
+test('rejects insufficient confirmed funding before node broadcast', async () => {
+  const f = fixture();
+  const call = f.node.call;
+  f.node.call = (method, args) => method === 'gettxout'
+    ? Promise.resolve({ confirmations: 1, scriptPubKey: { hex: script } })
+    : call(method, args);
+  await assert.rejects(submitIntent(f, input), { code: 'seller_funding_invalid' });
+  assert.equal(f.calls.includes('sendrawtransaction'), false);
+});
+
+test('reports an uncertain node result without resubmitting', async () => {
+  const f = fixture();
+  f.node.call = async (method, args) => {
+    f.calls.push(method);
+    if (method === 'sendrawtransaction') throw Error('timeout');
+    return fixture().node.call(method, args);
+  };
+  await assert.rejects(submitIntent(f, input), { code: 'broadcast_unknown' });
+  assert.equal(f.calls.filter(call => call === 'sendrawtransaction').length, 1);
+});
+
+test('reports a definite node rejection', async () => {
+  const f = fixture();
+  const call = f.node.call;
+  f.node.call = (method, args) => method === 'sendrawtransaction'
+    ? Promise.reject(Object.assign(Error('rejected'), { code: 'node_rejected' }))
+    : call(method, args);
+  await assert.rejects(submitIntent(f, input), { code: 'node_rejected' });
+});
+
+test('the DEX route forwards an accepted intent and reports its transaction ID', async () => {
+  const f = fixture();
+  const server = makeServer(f);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    const response = await fetch(`http://127.0.0.1:${address.port}/intents`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    assert.equal(response.status, 201);
+    assert.deepEqual(await response.json(), { txid });
+  } finally {
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
