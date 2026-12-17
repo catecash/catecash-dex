@@ -1,13 +1,40 @@
 # Mainnet intent DEX rollout
 
-Status: private relay and DEX cutover complete; public release pending. The
-live relay is configured for future intent activation at height `80311`.
-Public `/intent/*` and `/dex/*` routes remain closed, and no Mainnet intent
-transaction has been sent.
+Status: the private relay and DEX cutover is complete, and the public intent
+and DEX routes are open. The live relay accepts intent records from height
+`80311`. No funded Mainnet intent or fill had been sent at this checkpoint.
 
 This release uses the intent DEX: the relay applies CATE-20 accounting from
 confirmed records. A competing same-ticker inscription during an accepted
 intent can confirm and pay a CATE fee while its token transfer is ignored.
+
+## Public release checkpoint (2026-12-17)
+
+- The operator opened `https://relay.catecash.com/intent/*` and
+  `https://relay.catecash.com/dex/*` after the private cutover. Public
+  `/dex/offers` returned `200` with `[]`, unknown intent IDs returned
+  `intent_not_found`, and `/state` remained closed. The public Caddyfile
+  candidate SHA-256 was
+  `655268eaf9f4d7789dccbc3961b0aba711be43efd70be114e4e7cd84ba918740`.
+  The previous configuration was backed up on the host.
+- The relay reported Mainnet genesis
+  `050bf7476db81684aeb38337fc931bd8bc4480fde43fb0a14fef172f85c5c323`,
+  scanned height and tip `80285`, and intent activation height `80311` at the
+  last recorded public check. The open HTTP route did not yet make intent
+  records active.
+- Catecash iOS 1.4 build 348, including its first Apple Watch companion,
+  was uploaded from a locally signed IPA. App Store Connect accepted the
+  submission at 2:39 p.m. Pacific on December 17, 2026, under ID
+  `bb25a656-9e40-47e5-854f-13ca000b09a2`. Its status was Waiting for Review,
+  with automatic release selected after approval.
+- The funded local Mainnet vault wallet copy reached height `80286` and
+  reported 4,999.99664 spendable CATE in Ironwood. Its Nym-backed sync was
+  stopped after high CPU use. The original vault file was unchanged. The
+  dedicated DEX seller and buyer wallets remained unfunded, and the vault
+  address held no CATE-20 token. No funded Mainnet swap was submitted.
+- The operator requested the public route and app submission before a funded
+  Mainnet smoke trade. A funded intent, listing, fill, and competing-transfer
+  accounting check remain open rollout evidence.
 
 ## Private preparation evidence (2026-12-17)
 
