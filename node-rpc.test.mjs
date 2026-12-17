@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { NodeRpc } from './dex-service.mjs';
+import { mkdtemp, writeFile, chmod, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { NodeRpc, verifyWithWriter, decodeWithWriter } from './dex-service.mjs';
 
 test('Testnet loopback RPC works without a cookie and other endpoints require one', async () => {
   const original = globalThis.fetch;
@@ -15,4 +18,27 @@ test('Testnet loopback RPC works without a cookie and other endpoints require on
     assert.throws(() => new NodeRpc('http://127.0.0.1:34342'), /NODE_RPC_AUTH_FILE/);
     assert.throws(() => new NodeRpc('https://example.test:34352'), /NODE_RPC_AUTH_FILE/);
   } finally { globalThis.fetch = original; }
+});
+
+test('DEX sends its selected network to verification and decoding', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'catecash-writer-network-'));
+  const binary = join(dir, 'writer');
+  await writeFile(binary, `#!/usr/bin/env node
+let text = '';
+process.stdin.on('data', chunk => { text += chunk; });
+process.stdin.on('end', () => {
+  const request = JSON.parse(text);
+  if (request.network !== 'testnet') process.exit(1);
+  process.stdout.write(request.operation === 'decode_transaction'
+    ? JSON.stringify({ network: request.network }) : 'true');
+});
+`);
+  await chmod(binary, 0o700);
+  try {
+    await verifyWithWriter(binary, { operation: 'verify_intent_offer' }, 'testnet');
+    assert.deepEqual(await decodeWithWriter(binary, '00', 'testnet'), { network: 'testnet' });
+    await assert.rejects(verifyWithWriter(binary, { operation: 'verify_offer' }, 'testnet'),
+      /Devnet only/);
+    await assert.rejects(decodeWithWriter(binary, '00', 'mainnet'), /unsupported/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

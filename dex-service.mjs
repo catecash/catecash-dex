@@ -46,8 +46,16 @@ export class Relay {
   intent(txid) { return this.get(`/intent/${txid}`); }
 }
 
-export async function verifyWithWriter(binary, request) {
+function writerNetwork(network) {
+  if (!['devnet', 'testnet'].includes(network)) throw Error('unsupported Catecash network');
+  return network;
+}
+
+export async function verifyWithWriter(binary, request, network = 'devnet') {
   if (!['verify_offer', 'verify_fill', 'verify_intent_offer', 'verify_intent_fill'].includes(request.operation)) throw Error('invalid verifier operation');
+  writerNetwork(network);
+  if (network === 'testnet' && ['verify_offer', 'verify_fill'].includes(request.operation))
+    throw Error('legacy sale is Devnet only');
   return new Promise((resolve, reject) => {
     const child = spawn(binary, [], { stdio: ['pipe', 'pipe', 'pipe'], timeout: 15_000 });
     let stdout = '', stderr = '';
@@ -56,10 +64,11 @@ export async function verifyWithWriter(binary, request) {
     child.on('error', reject);
     child.on('close', code => code === 0 && stdout.trim() === 'true'
       ? resolve() : reject(Error(`signature verifier rejected: ${stderr.trim().slice(0, 200)}`)));
-    child.stdin.end(JSON.stringify(request));
+    child.stdin.end(JSON.stringify({ ...request, network }));
   });
 }
-export async function decodeWithWriter(binary, rawHex) {
+export async function decodeWithWriter(binary, rawHex, network = 'devnet') {
+  writerNetwork(network);
   return new Promise((resolve, reject) => {
     const child = spawn(binary, [], { stdio: ['pipe', 'pipe', 'pipe'], timeout: 15_000 });
     let stdout = '', stderr = '';
@@ -70,7 +79,7 @@ export async function decodeWithWriter(binary, rawHex) {
       if (code !== 0) return reject(Error(`transaction decoder rejected: ${stderr.trim().slice(0, 200)}`));
       try { resolve(JSON.parse(stdout)); } catch { reject(Error('invalid decoder response')); }
     });
-    child.stdin.end(JSON.stringify({ operation: 'decode_transaction', raw_hex: rawHex }));
+    child.stdin.end(JSON.stringify({ operation: 'decode_transaction', raw_hex: rawHex, network }));
   });
 }
 async function body(request) {
@@ -144,10 +153,11 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   const { NODE_RPC_URL, NODE_RPC_AUTH_FILE, RELAY_URL, OFFER_DB, WRITER_BIN } = process.env;
   if (![NODE_RPC_URL, RELAY_URL, OFFER_DB, WRITER_BIN].every(Boolean))
     throw Error('NODE_RPC_URL, RELAY_URL, OFFER_DB, WRITER_BIN required');
+  const network = writerNetwork(process.env.NETWORK ?? 'devnet');
   const book = new OfferBook({ node: new NodeRpc(NODE_RPC_URL, NODE_RPC_AUTH_FILE),
     relay: new Relay(RELAY_URL), path: OFFER_DB,
-    verify: request => verifyWithWriter(WRITER_BIN, request) });
-  book.decode = rawHex => decodeWithWriter(WRITER_BIN, rawHex);
+    verify: request => verifyWithWriter(WRITER_BIN, request, network) });
+  book.decode = rawHex => decodeWithWriter(WRITER_BIN, rawHex, network);
   await book.load();
   makeServer(book).listen(Number(process.env.PORT ?? 8090), process.env.HOST ?? '127.0.0.1');
 }

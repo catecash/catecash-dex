@@ -99,6 +99,14 @@ pub fn encode_intent_record_for_network(
     Ok(record)
 }
 
+fn branch_for_network(network_tag: u8) -> Result<BranchId, String> {
+    match network_tag {
+        1 => Ok(BranchId::Catecash),
+        2 => Ok(BranchId::CatecashTestnet),
+        _ => Err("unsupported Catecash network".into()),
+    }
+}
+
 fn key_for(coin: &Coin) -> Result<PublicKey, String> {
     PublicKey::from_slice(&coin.pubkey).map_err(|_| "invalid compressed public key".into())
 }
@@ -131,8 +139,11 @@ fn sale_price(record: &[u8], expiry: u32) -> Result<u64, String> {
 }
 
 fn intent_terms(record: &[u8]) -> Result<(u64, u32, u8), String> {
-    if record.len() != 51 || &record[..4] != b"CATS" ||
-        record[4..6] != [2, 1] || !matches!(record[6], 1 | 2) {
+    if record.len() != 51
+        || &record[..4] != b"CATS"
+        || record[4..6] != [2, 1]
+        || !matches!(record[6], 1 | 2)
+    {
         return Err("invalid intent record".into());
     }
     let ticker = &record[7..15];
@@ -161,6 +172,7 @@ fn intent_fill_record(display_txid: [u8; 32], network_tag: u8) -> Vec<u8> {
     record
 }
 fn unsigned(
+    branch: BranchId,
     coins: &[Coin],
     seller: &PublicKey,
     payout: u64,
@@ -200,7 +212,7 @@ fn unsigned(
     }
     let bundle = builder.build().ok_or("empty transaction")?;
     let tx = TransactionData::<Unauthorized>::from_parts_v6(
-        BranchId::Catecash,
+        branch,
         0,
         BlockHeight::from_u32(expiry),
         Some(bundle.clone()),
@@ -213,6 +225,7 @@ fn unsigned(
 }
 
 fn unsigned_intent(
+    branch: BranchId,
     source: &Coin,
     seller: &PublicKey,
     record: &[u8],
@@ -254,7 +267,7 @@ fn unsigned_intent(
     }
     let bundle = builder.build().ok_or("empty intent transaction")?;
     let tx = TransactionData::<Unauthorized>::from_parts_v6(
-        BranchId::Catecash,
+        branch,
         0,
         BlockHeight::from_u32(tx_expiry),
         Some(bundle.clone()),
@@ -266,9 +279,28 @@ fn unsigned_intent(
     Ok((bundle, hashes))
 }
 
-/// Split one confirmed seller UTXO into a small buyer funding output and
-/// seller change. This is only used by the local Devnet rehearsal.
+/// Split one confirmed seller UTXO into buyer funding and seller change on Devnet.
 pub fn fund_buyer(
+    source: Coin,
+    secret: &SecretKey,
+    buyer_pubkey: &[u8],
+    buyer_zat: u64,
+    fee_zat: u64,
+    tip_height: u32,
+) -> Result<Vec<u8>, String> {
+    fund_buyer_for_network(
+        1,
+        source,
+        secret,
+        buyer_pubkey,
+        buyer_zat,
+        fee_zat,
+        tip_height,
+    )
+}
+
+pub fn fund_buyer_for_network(
+    network_tag: u8,
     mut source: Coin,
     secret: &SecretKey,
     buyer_pubkey: &[u8],
@@ -276,6 +308,7 @@ pub fn fund_buyer(
     fee_zat: u64,
     tip_height: u32,
 ) -> Result<Vec<u8>, String> {
+    let branch = branch_for_network(network_tag)?;
     let seller = PublicKey::from_secret_key(secret);
     let buyer = PublicKey::from_slice(buyer_pubkey).map_err(|_| "invalid buyer public key")?;
     if key_for(&source)? != seller || seller == buyer {
@@ -284,44 +317,69 @@ pub fn fund_buyer(
     if tip_height == 0 || buyer_zat < 1_000 || fee_zat == 0 {
         return Err("invalid funding height, amount, or fee".into());
     }
-    let change = source.value_zat.checked_sub(buyer_zat)
+    let change = source
+        .value_zat
+        .checked_sub(buyer_zat)
         .and_then(|value| value.checked_sub(fee_zat))
         .ok_or("funding shortfall")?;
-    if change < 1_000 { return Err("funding change below minimum".into()); }
+    if change < 1_000 {
+        return Err("funding change below minimum".into());
+    }
     let mut builder = TransparentBuilder::empty();
     let script: Script = TransparentAddress::from_pubkey(&seller).script().into();
-    builder.add_p2pkh_input(
-        seller,
-        OutPoint::new(source.txid, source.vout),
-        TxOut::new(amount(source.value_zat)?, script),
-    ).map_err(|_| "invalid funding outpoint")?;
-    builder.add_output(&TransparentAddress::from_pubkey(&buyer), amount(buyer_zat)?)
+    builder
+        .add_p2pkh_input(
+            seller,
+            OutPoint::new(source.txid, source.vout),
+            TxOut::new(amount(source.value_zat)?, script),
+        )
+        .map_err(|_| "invalid funding outpoint")?;
+    builder
+        .add_output(&TransparentAddress::from_pubkey(&buyer), amount(buyer_zat)?)
         .map_err(|_| "invalid buyer funding output")?;
-    builder.add_output(&TransparentAddress::from_pubkey(&seller), amount(change)?)
+    builder
+        .add_output(&TransparentAddress::from_pubkey(&seller), amount(change)?)
         .map_err(|_| "invalid seller change output")?;
     let bundle = builder.build().ok_or("empty funding transaction")?;
     let expiry = tip_height.saturating_add(120);
     let tx = TransactionData::<Unauthorized>::from_parts_v6(
-        BranchId::Catecash, 0, BlockHeight::from_u32(expiry),
-        Some(bundle.clone()), None, None, None,
+        branch,
+        0,
+        BlockHeight::from_u32(expiry),
+        Some(bundle.clone()),
+        None,
+        None,
+        None,
     );
     let hashes = PrecomputedSighashData::new_zip244(tx).map_err(|_| "V6 required")?;
-    source.script_sig = sign(secret,
-        digest(&bundle, &hashes, &[source.clone()], 0, SighashType::ALL)?, 0x01);
+    source.script_sig = sign(
+        secret,
+        digest(&bundle, &hashes, &[source.clone()], 0, SighashType::ALL)?,
+        0x01,
+    );
     let signed_bundle = Bundle {
         vin: vec![TxIn::from_parts(
-            bundle.vin[0].prevout().clone(), Script(Code(source.script_sig)),
+            bundle.vin[0].prevout().clone(),
+            Script(Code(source.script_sig)),
             bundle.vin[0].sequence(),
         )],
         vout: bundle.vout,
         authorization: TransparentAuthorized,
     };
     let tx = TransactionData::<TxAuthorized>::from_parts_v6(
-        BranchId::Catecash, 0, BlockHeight::from_u32(expiry),
-        Some(signed_bundle), None, None, None,
-    ).freeze().map_err(|_| "funding serialization failed")?;
+        branch,
+        0,
+        BlockHeight::from_u32(expiry),
+        Some(signed_bundle),
+        None,
+        None,
+        None,
+    )
+    .freeze()
+    .map_err(|_| "funding serialization failed")?;
     let mut raw = Vec::new();
-    tx.write(&mut raw).map_err(|_| "funding serialization failed")?;
+    tx.write(&mut raw)
+        .map_err(|_| "funding serialization failed")?;
     Ok(raw)
 }
 
@@ -380,6 +438,18 @@ fn verify(coin: &Coin, digest: [u8; 32], hash_type: u8) -> Result<(), String> {
 /// Build a seller-signed intent transaction. The caller must verify that the
 /// source outpoint is confirmed, unspent, and has the supplied chain value.
 pub fn build_intent(
+    source: Coin,
+    secret: &SecretKey,
+    record: Vec<u8>,
+    tip_height: u32,
+    anchor_zat: u64,
+    fee_zat: u64,
+) -> Result<Vec<u8>, String> {
+    build_intent_for_network(1, source, secret, record, tip_height, anchor_zat, fee_zat)
+}
+
+pub fn build_intent_for_network(
+    network_tag: u8,
     mut source: Coin,
     secret: &SecretKey,
     record: Vec<u8>,
@@ -387,7 +457,11 @@ pub fn build_intent(
     anchor_zat: u64,
     fee_zat: u64,
 ) -> Result<Vec<u8>, String> {
-    let (_, intent_expiry, _) = intent_terms(&record)?;
+    let branch = branch_for_network(network_tag)?;
+    let (_, intent_expiry, record_tag) = intent_terms(&record)?;
+    if record_tag != network_tag {
+        return Err("wrong intent network".into());
+    }
     if tip_height == 0 || tip_height >= intent_expiry || fee_zat == 0 || anchor_zat < 1_000 {
         return Err("invalid intent height, anchor, or fee".into());
     }
@@ -406,8 +480,9 @@ pub fn build_intent(
         return Err("intent change below minimum".into());
     }
     let tx_expiry = tip_height.saturating_add(120).min(intent_expiry);
-    let (bundle, hashes) =
-        unsigned_intent(&source, &seller, &record, anchor_zat, change, tx_expiry)?;
+    let (bundle, hashes) = unsigned_intent(
+        branch, &source, &seller, &record, anchor_zat, change, tx_expiry,
+    )?;
     source.script_sig = sign(
         secret,
         digest(&bundle, &hashes, &[source.clone()], 0, SighashType::ALL)?,
@@ -423,7 +498,7 @@ pub fn build_intent(
         authorization: TransparentAuthorized,
     };
     let tx = TransactionData::<TxAuthorized>::from_parts_v6(
-        BranchId::Catecash,
+        branch,
         0,
         BlockHeight::from_u32(tx_expiry),
         Some(signed_bundle),
@@ -443,12 +518,26 @@ pub fn build_intent(
 /// intent against the current Devnet relay and chain tip. Input 0 is the
 /// seller-owned anchor created at output 1 of that exact intent transaction.
 pub fn seller_sign_intent_fill(
+    seller: [Coin; 2],
+    secret: &SecretKey,
+    intent_record: Vec<u8>,
+    intent_txid: [u8; 32],
+) -> Result<SignedIntentOffer, String> {
+    seller_sign_intent_fill_for_network(1, seller, secret, intent_record, intent_txid)
+}
+
+pub fn seller_sign_intent_fill_for_network(
+    network_tag: u8,
     mut seller: [Coin; 2],
     secret: &SecretKey,
     intent_record: Vec<u8>,
     intent_txid: [u8; 32],
 ) -> Result<SignedIntentOffer, String> {
-    let (price, expiry, network_tag) = intent_terms(&intent_record)?;
+    let branch = branch_for_network(network_tag)?;
+    let (price, expiry, record_tag) = intent_terms(&intent_record)?;
+    if record_tag != network_tag {
+        return Err("wrong intent network".into());
+    }
     let pubkey = PublicKey::from_secret_key(secret);
     let mut internal_txid = intent_txid;
     internal_txid.reverse();
@@ -468,7 +557,7 @@ pub fn seller_sign_intent_fill(
         .ok_or("intent payout overflow")?;
     amount(payout)?;
     let fill_record = intent_fill_record(intent_txid, network_tag);
-    let (bundle, hashes) = unsigned(&seller, &pubkey, payout, &fill_record, expiry, None)?;
+    let (bundle, hashes) = unsigned(branch, &seller, &pubkey, payout, &fill_record, expiry, None)?;
     for i in 0..2 {
         seller[i].script_sig = sign(
             secret,
@@ -493,8 +582,21 @@ pub fn seller_sign_intent_fill(
 }
 
 pub fn verify_intent_offer(offer: &SignedIntentOffer) -> Result<(), String> {
-    let (price, expiry, network_tag) = intent_terms(&offer.intent_record)?;
-    if expiry != offer.expiry_height || offer.fill_record != intent_fill_record(offer.intent_txid, network_tag) {
+    verify_intent_offer_for_network(1, offer)
+}
+
+pub fn verify_intent_offer_for_network(
+    network_tag: u8,
+    offer: &SignedIntentOffer,
+) -> Result<(), String> {
+    let branch = branch_for_network(network_tag)?;
+    let (price, expiry, record_tag) = intent_terms(&offer.intent_record)?;
+    if record_tag != network_tag {
+        return Err("wrong intent network".into());
+    }
+    if expiry != offer.expiry_height
+        || offer.fill_record != intent_fill_record(offer.intent_txid, network_tag)
+    {
         return Err("intent offer terms changed".into());
     }
     let pubkey = key_for(&offer.seller[0])?;
@@ -518,6 +620,7 @@ pub fn verify_intent_offer(offer: &SignedIntentOffer) -> Result<(), String> {
         return Err("intent anchor or payout changed".into());
     }
     let (bundle, hashes) = unsigned(
+        branch,
         &offer.seller,
         &pubkey,
         offer.payout_zat,
@@ -562,7 +665,15 @@ pub fn seller_sign(
         .and_then(|n| n.checked_add(price))
         .ok_or("payout overflow")?;
     amount(payout)?;
-    let (bundle, hashes) = unsigned(&seller, &pubkey, payout, &record, expiry, None)?;
+    let (bundle, hashes) = unsigned(
+        BranchId::Catecash,
+        &seller,
+        &pubkey,
+        payout,
+        &record,
+        expiry,
+        None,
+    )?;
     for i in 0..2 {
         seller[i].script_sig = sign(
             secret,
@@ -596,6 +707,7 @@ pub fn buyer_fill(
     verify_offer(offer)?;
     let price = sale_price(&offer.sale_record, offer.expiry_height)?;
     complete_fill(
+        BranchId::Catecash,
         &offer.seller,
         &offer.sale_record,
         offer.payout_zat,
@@ -613,9 +725,21 @@ pub fn buyer_fill_intent(
     secret: &SecretKey,
     fee_zat: u64,
 ) -> Result<Vec<u8>, String> {
-    verify_intent_offer(offer)?;
+    buyer_fill_intent_for_network(1, offer, buyer, secret, fee_zat)
+}
+
+pub fn buyer_fill_intent_for_network(
+    network_tag: u8,
+    offer: &SignedIntentOffer,
+    buyer: Coin,
+    secret: &SecretKey,
+    fee_zat: u64,
+) -> Result<Vec<u8>, String> {
+    let branch = branch_for_network(network_tag)?;
+    verify_intent_offer_for_network(network_tag, offer)?;
     let (price, expiry, _) = intent_terms(&offer.intent_record)?;
     complete_fill(
+        branch,
         &offer.seller,
         &offer.fill_record,
         offer.payout_zat,
@@ -628,6 +752,7 @@ pub fn buyer_fill_intent(
 }
 
 fn complete_fill(
+    branch: BranchId,
     seller: &[Coin; 2],
     record: &[u8],
     payout_zat: u64,
@@ -666,6 +791,7 @@ fn complete_fill(
     let buyer_pub = key_for(&buyer)?;
     let mut coins = vec![seller[0].clone(), seller[1].clone(), buyer.clone()];
     let (bundle, hashes) = unsigned(
+        branch,
         &coins,
         &seller_pub,
         payout_zat,
@@ -709,7 +835,7 @@ fn complete_fill(
         authorization: TransparentAuthorized,
     };
     let tx = TransactionData::<TxAuthorized>::from_parts_v6(
-        BranchId::Catecash,
+        branch,
         0,
         BlockHeight::from_u32(expiry_height),
         Some(signed_bundle),
@@ -742,6 +868,7 @@ pub fn verify_offer(offer: &SignedOffer) -> Result<(), String> {
         return Err("invalid seller inputs or payout".into());
     }
     let (bundle, hashes) = unsigned(
+        BranchId::Catecash,
         &offer.seller,
         &seller,
         offer.payout_zat,
@@ -772,6 +899,7 @@ pub fn verify_fill(offer: &SignedOffer, buyer: &Coin, raw: &[u8]) -> Result<(), 
     verify_offer(offer)?;
     let price = sale_price(&offer.sale_record, offer.expiry_height)?;
     verify_completed_fill(
+        BranchId::Catecash,
         &offer.seller,
         &offer.sale_record,
         offer.payout_zat,
@@ -787,9 +915,20 @@ pub fn verify_intent_fill(
     buyer: &Coin,
     raw: &[u8],
 ) -> Result<(), String> {
-    verify_intent_offer(offer)?;
+    verify_intent_fill_for_network(1, offer, buyer, raw)
+}
+
+pub fn verify_intent_fill_for_network(
+    network_tag: u8,
+    offer: &SignedIntentOffer,
+    buyer: &Coin,
+    raw: &[u8],
+) -> Result<(), String> {
+    let branch = branch_for_network(network_tag)?;
+    verify_intent_offer_for_network(network_tag, offer)?;
     let (price, expiry, _) = intent_terms(&offer.intent_record)?;
     verify_completed_fill(
+        branch,
         &offer.seller,
         &offer.fill_record,
         offer.payout_zat,
@@ -801,6 +940,7 @@ pub fn verify_intent_fill(
 }
 
 fn verify_completed_fill(
+    branch: BranchId,
     seller: &[Coin; 2],
     record: &[u8],
     payout_zat: u64,
@@ -813,14 +953,13 @@ fn verify_completed_fill(
         return Err("transaction too large".into());
     }
     let mut reader = std::io::Cursor::new(raw);
-    let tx = Transaction::read(&mut reader, BranchId::Catecash)
-        .map_err(|_| "invalid Catecash transaction")?;
+    let tx = Transaction::read(&mut reader, branch).map_err(|_| "invalid Catecash transaction")?;
     if reader.position() as usize != raw.len() {
         return Err("trailing transaction bytes".into());
     }
     let data = tx.into_data();
     if data.version() != TxVersion::V6
-        || data.consensus_branch_id() != BranchId::Catecash
+        || data.consensus_branch_id() != branch
         || data.lock_time() != 0
         || u32::from(data.expiry_height()) != expiry_height
         || data.sprout_bundle().is_some()
@@ -868,6 +1007,7 @@ fn verify_completed_fill(
     let seller_pub = key_for(&coins[0])?;
     let buyer_pub = key_for(&coins[2])?;
     let (bundle, hashes) = unsigned(
+        branch,
         &coins,
         &seller_pub,
         payout_zat,
@@ -892,8 +1032,8 @@ fn verify_completed_fill(
 mod tests {
     #[test]
     fn rust_intent_encoder_matches_dex_wire_record() {
-        let record = super::encode_intent_record("CAT", "1", "2", "3000", 500)
-            .expect("valid intent terms");
+        let record =
+            super::encode_intent_record("CAT", "1", "2", "3000", 500).expect("valid intent terms");
         assert_eq!(
             hex::encode(record),
             "4341545302010143415400000000000000000000000000000000000000000100000000000000020000000000000bb8000001f4"
@@ -904,7 +1044,10 @@ mod tests {
             .expect("valid Testnet intent terms");
         assert_eq!(&testnet[..7], b"CATS\x02\x01\x02");
         assert_eq!(super::intent_terms(&testnet).unwrap(), (3000, 500, 2));
-        assert_eq!(&super::intent_fill_record([0xab; 32], 2)[..7], b"CATS\x02\x02\x02");
+        assert_eq!(
+            &super::intent_fill_record([0xab; 32], 2)[..7],
+            b"CATS\x02\x02\x02"
+        );
         assert!(super::encode_intent_record_for_network(3, "CAT", "1", "2", "3000", 500).is_err());
     }
     use super::*;
@@ -953,23 +1096,87 @@ mod tests {
         assert_eq!(bundle.vout.len(), 2);
         assert_eq!(bundle.vout[0].value().into_u64(), 30_000);
         assert_eq!(bundle.vout[1].value().into_u64(), 65_000);
-        assert_eq!(bundle.vout[0].script_pubkey(),
-            &TransparentAddress::from_pubkey(&PublicKey::from_secret_key(&buyer)).script().into());
-        assert_eq!(bundle.vout[1].script_pubkey(),
-            &TransparentAddress::from_pubkey(&PublicKey::from_secret_key(&seller)).script().into());
+        assert_eq!(
+            bundle.vout[0].script_pubkey(),
+            &TransparentAddress::from_pubkey(&PublicKey::from_secret_key(&buyer))
+                .script()
+                .into()
+        );
+        assert_eq!(
+            bundle.vout[1].script_pubkey(),
+            &TransparentAddress::from_pubkey(&PublicKey::from_secret_key(&seller))
+                .script()
+                .into()
+        );
         let mut signed = source.clone();
         signed.script_sig = bundle.vin[0].script_sig().0.0.clone();
         let mut builder = TransparentBuilder::empty();
-        builder.add_p2pkh_input(PublicKey::from_secret_key(&seller),
-            OutPoint::new(source.txid, 0),
-            TxOut::new(amount(source.value_zat).unwrap(),
-                TransparentAddress::from_pubkey(&PublicKey::from_secret_key(&seller)).script().into())).unwrap();
-        builder.add_output(&TransparentAddress::from_pubkey(&PublicKey::from_secret_key(&buyer)), amount(30_000).unwrap()).unwrap();
-        builder.add_output(&TransparentAddress::from_pubkey(&PublicKey::from_secret_key(&seller)), amount(65_000).unwrap()).unwrap();
+        builder
+            .add_p2pkh_input(
+                PublicKey::from_secret_key(&seller),
+                OutPoint::new(source.txid, 0),
+                TxOut::new(
+                    amount(source.value_zat).unwrap(),
+                    TransparentAddress::from_pubkey(&PublicKey::from_secret_key(&seller))
+                        .script()
+                        .into(),
+                ),
+            )
+            .unwrap();
+        builder
+            .add_output(
+                &TransparentAddress::from_pubkey(&PublicKey::from_secret_key(&buyer)),
+                amount(30_000).unwrap(),
+            )
+            .unwrap();
+        builder
+            .add_output(
+                &TransparentAddress::from_pubkey(&PublicKey::from_secret_key(&seller)),
+                amount(65_000).unwrap(),
+            )
+            .unwrap();
         let unsigned = builder.build().unwrap();
-        let hashes = PrecomputedSighashData::new_zip244(TransactionData::<Unauthorized>::from_parts_v6(
-            BranchId::Catecash, 0, BlockHeight::from_u32(170), Some(unsigned.clone()), None, None, None)).unwrap();
-        verify(&signed, digest(&unsigned, &hashes, &[source], 0, SighashType::ALL).unwrap(), 0x01).unwrap();
+        let hashes =
+            PrecomputedSighashData::new_zip244(TransactionData::<Unauthorized>::from_parts_v6(
+                BranchId::Catecash,
+                0,
+                BlockHeight::from_u32(170),
+                Some(unsigned.clone()),
+                None,
+                None,
+                None,
+            ))
+            .unwrap();
+        verify(
+            &signed,
+            digest(&unsigned, &hashes, &[source], 0, SighashType::ALL).unwrap(),
+            0x01,
+        )
+        .unwrap();
+    }
+    #[test]
+    fn testnet_funding_and_intent_use_testnet_consensus_branch() {
+        let seller = SecretKey::from_secret_bytes([4; 32]).unwrap();
+        let buyer = SecretKey::from_secret_bytes([5; 32]).unwrap();
+        let source = coin(20, &seller, 0, 100_000);
+        let buyer_pub = PublicKey::from_secret_key(&buyer).serialize();
+        let funded =
+            fund_buyer_for_network(2, source.clone(), &seller, &buyer_pub, 30_000, 5_000, 50)
+                .unwrap();
+        let funding_tx = Transaction::read(funded.as_slice(), BranchId::CatecashTestnet).unwrap();
+        assert_eq!(funding_tx.consensus_branch_id(), BranchId::CatecashTestnet);
+        assert!(
+            fund_buyer_for_network(3, source.clone(), &seller, &buyer_pub, 30_000, 5_000, 50)
+                .is_err()
+        );
+
+        let record = encode_intent_record_for_network(2, "SALE", "100", "0", "1000", 100).unwrap();
+        let raw =
+            build_intent_for_network(2, source.clone(), &seller, record.clone(), 50, 2_000, 5_000)
+                .unwrap();
+        let intent_tx = Transaction::read(raw.as_slice(), BranchId::CatecashTestnet).unwrap();
+        assert_eq!(intent_tx.consensus_branch_id(), BranchId::CatecashTestnet);
+        assert!(build_intent_for_network(1, source, &seller, record, 50, 2_000, 5_000).is_err());
     }
     #[test]
     fn intent_transaction_signs_carrier_anchor_and_change() {
@@ -985,8 +1192,16 @@ mod tests {
         assert_eq!(transparent.vout[1].value().into_u64(), 2_000);
         assert_eq!(transparent.vout[2].value().into_u64(), 93_000);
         let pubkey = PublicKey::from_secret_key(&key);
-        let (bundle, hashes) =
-            unsigned_intent(&source, &pubkey, &intent(), 2_000, 93_000, 100).unwrap();
+        let (bundle, hashes) = unsigned_intent(
+            BranchId::Catecash,
+            &source,
+            &pubkey,
+            &intent(),
+            2_000,
+            93_000,
+            100,
+        )
+        .unwrap();
         let mut signed = source.clone();
         signed.script_sig = transparent.vin[0].script_sig().0.0.clone();
         verify(
@@ -1042,6 +1257,7 @@ mod tests {
         let pubkey = key_for(&offer.seller[0]).unwrap();
         let buyer_pub = key_for(&buyer).unwrap();
         let (bundle, hashes) = unsigned(
+            BranchId::Catecash,
             &coins,
             &pubkey,
             offer.payout_zat,
@@ -1092,9 +1308,9 @@ mod tests {
         internal_txid.reverse();
         let mut anchor = coin(0, &seller_key, 1, 2_000);
         anchor.txid = internal_txid;
-        let record = encode_intent_record_for_network(2, "SALE", "100", "0", "1000", 100)
-            .unwrap();
-        let offer = seller_sign_intent_fill(
+        let record = encode_intent_record_for_network(2, "SALE", "100", "0", "1000", 100).unwrap();
+        let offer = seller_sign_intent_fill_for_network(
+            2,
             [anchor, coin(24, &seller_key, 0, 3_000)],
             &seller_key,
             record,
@@ -1102,13 +1318,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(&offer.fill_record[..7], b"CATS\x02\x02\x02");
-        verify_intent_offer(&offer).unwrap();
+        verify_intent_offer_for_network(2, &offer).unwrap();
         let buyer = coin(25, &buyer_key, 0, 10_000);
-        let raw = buyer_fill_intent(&offer, buyer.clone(), &buyer_key, 1_000).unwrap();
-        verify_intent_fill(&offer, &buyer, &raw).unwrap();
+        let raw =
+            buyer_fill_intent_for_network(2, &offer, buyer.clone(), &buyer_key, 1_000).unwrap();
+        let tx = Transaction::read(raw.as_slice(), BranchId::CatecashTestnet).unwrap();
+        assert_eq!(tx.consensus_branch_id(), BranchId::CatecashTestnet);
+        verify_intent_fill_for_network(2, &offer, &buyer, &raw).unwrap();
+        assert!(verify_intent_offer(&offer).is_err());
+        assert!(verify_intent_fill_for_network(1, &offer, &buyer, &raw).is_err());
         let mut wrong_tag = offer.clone();
         wrong_tag.fill_record[6] = 1;
-        assert!(verify_intent_offer(&wrong_tag).is_err());
+        assert!(verify_intent_offer_for_network(2, &wrong_tag).is_err());
     }
     #[test]
     fn real_v6_offer_survives_buyer_funding_and_binds_terms() {
@@ -1145,6 +1366,7 @@ mod tests {
         let seller_pub = key_for(&coins[0]).unwrap();
         let buyer_pub = key_for(&buyer).unwrap();
         let (bundle, hashes) = unsigned(
+            BranchId::Catecash,
             &coins,
             &seller_pub,
             imported.payout_zat,
@@ -1190,6 +1412,7 @@ mod tests {
 
         // Check the cryptographic commitments, independent of wallet preflight.
         let changed_payout = unsigned(
+            BranchId::Catecash,
             &coins,
             &seller_pub,
             imported.payout_zat + 1,
@@ -1214,6 +1437,7 @@ mod tests {
             .is_err()
         );
         let changed_record = unsigned(
+            BranchId::Catecash,
             &coins,
             &seller_pub,
             imported.payout_zat,
@@ -1240,6 +1464,7 @@ mod tests {
         let mut changed_buyer = coins.clone();
         changed_buyer[2].txid[0] ^= 1;
         let altered_input = unsigned(
+            BranchId::Catecash,
             &changed_buyer,
             &seller_pub,
             imported.payout_zat,
@@ -1268,6 +1493,7 @@ mod tests {
         let mut changed_recipient = coins.clone();
         changed_recipient[2].pubkey = PublicKey::from_secret_key(&stranger).serialize().to_vec();
         let altered_recipient = unsigned(
+            BranchId::Catecash,
             &changed_recipient,
             &seller_pub,
             imported.payout_zat,
