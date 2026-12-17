@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { OfferBook } from './offer-book.mjs';
 import { submitIntent } from './intent-submit.mjs';
+import { INTENT_NETWORKS } from './intent-network.mjs';
 
 export class NodeRpc {
   constructor(url, authFile) {
@@ -47,14 +48,14 @@ export class Relay {
 }
 
 function writerNetwork(network) {
-  if (!['devnet', 'testnet'].includes(network)) throw Error('unsupported Catecash network');
+  if (!Object.hasOwn(INTENT_NETWORKS, network)) throw Error('unsupported Catecash network');
   return network;
 }
 
 export async function verifyWithWriter(binary, request, network = 'devnet') {
   if (!['verify_offer', 'verify_fill', 'verify_intent_offer', 'verify_intent_fill'].includes(request.operation)) throw Error('invalid verifier operation');
   writerNetwork(network);
-  if (network === 'testnet' && ['verify_offer', 'verify_fill'].includes(request.operation))
+  if (network !== 'devnet' && ['verify_offer', 'verify_fill'].includes(request.operation))
     throw Error('legacy sale is Devnet only');
   return new Promise((resolve, reject) => {
     const child = spawn(binary, [], { stdio: ['pipe', 'pipe', 'pipe'], timeout: 15_000 });

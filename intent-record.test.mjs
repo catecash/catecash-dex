@@ -31,7 +31,17 @@ test('Testnet intent and fill bind the Testnet tag and reject Devnet decoding', 
   assert.equal(decodeFill(testFill), null);
   assert.deepEqual(intentRecordFromOutput(output(testIntent.toString('hex')), 'testnet'),
     { kind: 'intent', ...intent });
-  assert.throws(() => encodeIntent(intent, 'mainnet'));
+});
+
+test('Mainnet intent and fill use a distinct tag', () => {
+  const mainIntent = encodeIntent(intent, 'mainnet');
+  const mainFill = encodeFill(fill, 'mainnet');
+  assert.equal(mainIntent.toString('hex'), intentHex.slice(0, 12) + '03' + intentHex.slice(14));
+  assert.equal(mainFill.toString('hex'), fillHex.slice(0, 12) + '03' + fillHex.slice(14));
+  assert.deepEqual(decodeIntent(mainIntent, 'mainnet'), intent);
+  assert.deepEqual(decodeFill(mainFill, 'mainnet'), fill);
+  assert.equal(decodeIntent(mainIntent, 'testnet'), null);
+  assert.equal(decodeFill(mainFill, 'testnet'), null);
 });
 
 test('new records reject malformed fields, other versions and noncanonical pushes', () => {
