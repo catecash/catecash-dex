@@ -1,12 +1,10 @@
 # Mainnet intent DEX rollout
 
-Status: preparation only. Mainnet relay intent activation is unset and public
-`/intent/*` and `/dex/*` routes are closed. The first Mainnet intent transaction
-has not been sent.
+Status: private relay and DEX cutover complete; public release pending. The
+live relay is configured for future intent activation at height `80311`.
+Public `/intent/*` and `/dex/*` routes remain closed, and no Mainnet intent
+transaction has been sent.
 
-The current live Mainnet token indexer uses image tag `dex-74aa8c4`. The
-tracked `cate20-indexer-mainnet.service` names an older image. Capture the
-running unit and image ID before replacing any service configuration.
 This release uses the intent DEX: the relay applies CATE-20 accounting from
 confirmed records. A competing same-ticker inscription during an accepted
 intent can confirm and pay a CATE fee while its token transfer is ignored.
@@ -37,9 +35,36 @@ intent can confirm and pay a CATE fee while its token transfer is ignored.
   Xcode 27.2; its release asset SHA-256 is
   `36c291dba5a4f27df03ffd84ec559997c7e7da840e57e84ba9d7db092bdcbe8f`.
   This does not establish a mobile Release build or funded trade.
-- Live Mainnet services and the live indexer's unset intent activation remain
-  unchanged. The Mainnet project wallets are unfunded, and the mobile PR #5
-  funded Testnet ignored-spend smoke is blocked. No public cutover has occurred.
+- At this preparation checkpoint, live Mainnet services and the live indexer's
+  unset intent activation were unchanged. The Mainnet project wallets were
+  unfunded, and the mobile PR #5 funded Testnet ignored-spend smoke was blocked.
+
+## Private cutover evidence (2026-12-17)
+
+- Preflight reached height `80060`. The promoted shadow checkpoint was captured
+  at height `80062`; its database SHA-256 is
+  `64c38723870fba10e20f48477eeefb4a646b3fad726d4b3a59ce80b0dc97949a`
+  and state SHA-256 is
+  `7765c924fc61735787a212c9cbae07afba3b36a5ee516118cafefd1f996090b9`.
+  After promotion, the live relay and node matched at height `80065`. A later
+  check matched Mainnet genesis and both tips at height `80067`, hash
+  `01ad3c39f2d5834f648a9d00495ff56a7df74a3aef858c55a3ee0eb768b97115`;
+  relay scan height equaled tip, `/status` returned `200` with no error, and
+  systemd reported no service errors.
+- The live indexer is pinned to image ID
+  `4e3cf0d280ea7ef151a71aeb9449b7fad3e99dab137c47f095cd27743ab02ade`
+  and unit SHA-256
+  `8f59612129e8092e2518073d9c57aa78472bbc9003060b73f5542ae7bbf9e244`.
+  The private DEX uses the verified image config ID above and unit SHA-256
+  `bd86120377737036c3b4b7d45a4af9517382585b6614b418adbf9027aad12516`.
+  Immediate and earlier rollback backups are under
+  `/root/catecash-mainnet-immediate-precutover-20261217-cf34062` and
+  `/root/catecash-mainnet-preintent-20261217-cf34062` on the Mainnet host.
+- The private DEX at loopback port `18090` now uses the live relay at `18081`.
+  Its `/offers` returned `200` and `[]`. Public `/dex/offers` and
+  `/intent/zero-id` still returned `404`. No intent was accepted
+  and no funded Mainnet transaction was submitted. Funded validation, mobile
+  Release build, and public route publication remain pending.
 
 ## Private promotion gates
 
