@@ -1,5 +1,5 @@
-ARG RUST_BASE
-ARG NODE_BASE
+ARG RUST_BASE=docker.io/library/rust@sha256:585dced3da590f4f7dc2719172ead5b39ea781bd8b698c092112da8ef3be0659
+ARG NODE_BASE=docker.io/library/node@sha256:8a8effa30b0818522374f64c510654e543c79592485580d4b8633bbda46e4513
 
 FROM ${RUST_BASE} AS writer
 WORKDIR /build/catecash-dex/writer
