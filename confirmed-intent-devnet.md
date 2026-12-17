@@ -104,7 +104,30 @@ that ticker from the seller. Credits to the seller and operations on other
 tickers remain valid. An inert record changes no balance or nonce. A transfer
 that precedes the intent in the same block retains its normal effect and may
 make the intent itself inert. At height `expiry + 1`, ordinary transfers resume.
-The tokens remain in the seller's CATE-20 balance throughout the intent.
+
+The intent does not remove, escrow, or freeze any tokens in the seller's
+balance. The relay's accounting rule decides which CATE-20 records have an
+effect. During an active intent, it ignores every other outgoing record for
+that seller and ticker, even when the attempted amount is smaller than the
+offered amount. The native transaction carrying such a record may still
+confirm and cost a CATE fee. Its ignored CATE-20 record changes neither the
+seller's token balance nor nonce, and it does not cancel or shorten the intent.
+The current rule applies to the seller's entire balance of that ticker, not
+only the amount offered for sale.
+
+### Wallet warning for ignored inscriptions
+
+Before the wallet signs a same-ticker transfer, older CATS sale, or CATD debit
+while an accepted intent is active, it must show the intent and expiry height
+and warn that the relay will ignore the attempted CATE-20 operation if it
+confirms before the intent expires, even though the native transaction may
+confirm and charge a CATE fee. Suggested copy:
+"Accounting says no: this token has an active sale intent. You can inscribe
+this transfer, but if it confirms during the intent the relay will ignore it
+and you may still pay the CATE network fee." The wallet should offer a clear
+way to stop before signing and must not show an ignored operation as a
+completed token transfer. This warning is a wallet aid; relay accounting
+remains authoritative for transactions broadcast by any wallet.
 
 ## Local seller signing
 
