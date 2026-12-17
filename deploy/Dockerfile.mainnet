@@ -1,0 +1,16 @@
+ARG RUST_BASE
+ARG NODE_BASE
+
+FROM ${RUST_BASE} AS writer
+WORKDIR /build/catecash-dex/writer
+COPY catecash-zebra/vendor /build/catecash-zebra/vendor
+COPY catecash-dex/writer/Cargo.toml catecash-dex/writer/Cargo.lock ./
+COPY catecash-dex/writer/src ./src
+RUN cargo build --locked --release
+
+FROM ${NODE_BASE}
+WORKDIR /app
+COPY catecash-dex/app/ ./
+COPY --from=writer /build/catecash-dex/writer/target/release/catecash-standing-sale-writer /usr/local/bin/catecash-dex-writer
+USER 999:988
+CMD ["node", "dex-service.mjs"]
