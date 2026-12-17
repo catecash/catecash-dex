@@ -1,4 +1,4 @@
-//! Local Devnet standing-offer signing prototype. No broadcast or key storage.
+//! Local standing-offer signing prototype. No broadcast or key storage.
 use secp256k1::{Message, PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use zcash_primitives::transaction::sighash::{PrecomputedSighashData, SignableInput};
@@ -53,6 +53,17 @@ pub fn encode_intent_record(
     price_catemoto: &str,
     expiry_height: u32,
 ) -> Result<Vec<u8>, String> {
+    encode_intent_record_for_network(1, ticker, amount, nonce, price_catemoto, expiry_height)
+}
+
+pub fn encode_intent_record_for_network(
+    network_tag: u8,
+    ticker: &str,
+    amount: &str,
+    nonce: &str,
+    price_catemoto: &str,
+    expiry_height: u32,
+) -> Result<Vec<u8>, String> {
     fn decimal<T: std::str::FromStr>(text: &str) -> Result<T, String> {
         if text.is_empty()
             || text.len() > 1 && text.starts_with('0')
@@ -62,7 +73,8 @@ pub fn encode_intent_record(
         }
         text.parse().map_err(|_| "integer out of range".into())
     }
-    if ticker.is_empty()
+    if !matches!(network_tag, 1 | 2)
+        || ticker.is_empty()
         || ticker.len() > 8
         || !ticker.bytes().all(|byte| byte.is_ascii_uppercase())
         || expiry_height == 0
@@ -77,7 +89,7 @@ pub fn encode_intent_record(
     }
     let mut record = Vec::with_capacity(51);
     record.extend_from_slice(b"CATS");
-    record.extend_from_slice(&[2, 1, 1]);
+    record.extend_from_slice(&[2, 1, network_tag]);
     record.extend_from_slice(ticker.as_bytes());
     record.resize(15, 0);
     record.extend_from_slice(&amount.to_be_bytes());
@@ -118,9 +130,10 @@ fn sale_price(record: &[u8], expiry: u32) -> Result<u64, String> {
     Ok(price)
 }
 
-fn intent_terms(record: &[u8]) -> Result<(u64, u32), String> {
-    if record.len() != 51 || &record[..4] != b"CATS" || record[4..7] != [2, 1, 1] {
-        return Err("invalid Devnet intent record".into());
+fn intent_terms(record: &[u8]) -> Result<(u64, u32, u8), String> {
+    if record.len() != 51 || &record[..4] != b"CATS" ||
+        record[4..6] != [2, 1] || !matches!(record[6], 1 | 2) {
+        return Err("invalid intent record".into());
     }
     let ticker = &record[7..15];
     let len = ticker.iter().position(|b| *b == 0).unwrap_or(8);
@@ -136,13 +149,13 @@ fn intent_terms(record: &[u8]) -> Result<(u64, u32), String> {
     if price == 0 || expiry == 0 {
         return Err("invalid intent price or expiry".into());
     }
-    Ok((price, expiry))
+    Ok((price, expiry, record[6]))
 }
 
-fn intent_fill_record(display_txid: [u8; 32]) -> Vec<u8> {
+fn intent_fill_record(display_txid: [u8; 32], network_tag: u8) -> Vec<u8> {
     let mut record = Vec::with_capacity(43);
     record.extend_from_slice(b"CATS");
-    record.extend_from_slice(&[2, 2, 1]);
+    record.extend_from_slice(&[2, 2, network_tag]);
     record.extend_from_slice(&display_txid);
     record.extend_from_slice(&1u32.to_be_bytes());
     record
@@ -374,7 +387,7 @@ pub fn build_intent(
     anchor_zat: u64,
     fee_zat: u64,
 ) -> Result<Vec<u8>, String> {
-    let (_, intent_expiry) = intent_terms(&record)?;
+    let (_, intent_expiry, _) = intent_terms(&record)?;
     if tip_height == 0 || tip_height >= intent_expiry || fee_zat == 0 || anchor_zat < 1_000 {
         return Err("invalid intent height, anchor, or fee".into());
     }
@@ -435,7 +448,7 @@ pub fn seller_sign_intent_fill(
     intent_record: Vec<u8>,
     intent_txid: [u8; 32],
 ) -> Result<SignedIntentOffer, String> {
-    let (price, expiry) = intent_terms(&intent_record)?;
+    let (price, expiry, network_tag) = intent_terms(&intent_record)?;
     let pubkey = PublicKey::from_secret_key(secret);
     let mut internal_txid = intent_txid;
     internal_txid.reverse();
@@ -454,7 +467,7 @@ pub fn seller_sign_intent_fill(
         .and_then(|n| n.checked_add(price))
         .ok_or("intent payout overflow")?;
     amount(payout)?;
-    let fill_record = intent_fill_record(intent_txid);
+    let fill_record = intent_fill_record(intent_txid, network_tag);
     let (bundle, hashes) = unsigned(&seller, &pubkey, payout, &fill_record, expiry, None)?;
     for i in 0..2 {
         seller[i].script_sig = sign(
@@ -480,8 +493,8 @@ pub fn seller_sign_intent_fill(
 }
 
 pub fn verify_intent_offer(offer: &SignedIntentOffer) -> Result<(), String> {
-    let (price, expiry) = intent_terms(&offer.intent_record)?;
-    if expiry != offer.expiry_height || offer.fill_record != intent_fill_record(offer.intent_txid) {
+    let (price, expiry, network_tag) = intent_terms(&offer.intent_record)?;
+    if expiry != offer.expiry_height || offer.fill_record != intent_fill_record(offer.intent_txid, network_tag) {
         return Err("intent offer terms changed".into());
     }
     let pubkey = key_for(&offer.seller[0])?;
@@ -601,7 +614,7 @@ pub fn buyer_fill_intent(
     fee_zat: u64,
 ) -> Result<Vec<u8>, String> {
     verify_intent_offer(offer)?;
-    let (price, expiry) = intent_terms(&offer.intent_record)?;
+    let (price, expiry, _) = intent_terms(&offer.intent_record)?;
     complete_fill(
         &offer.seller,
         &offer.fill_record,
@@ -775,7 +788,7 @@ pub fn verify_intent_fill(
     raw: &[u8],
 ) -> Result<(), String> {
     verify_intent_offer(offer)?;
-    let (price, expiry) = intent_terms(&offer.intent_record)?;
+    let (price, expiry, _) = intent_terms(&offer.intent_record)?;
     verify_completed_fill(
         &offer.seller,
         &offer.fill_record,
@@ -887,6 +900,12 @@ mod tests {
         );
         assert!(super::encode_intent_record("CAT", "01", "2", "3000", 500).is_err());
         assert!(super::encode_intent_record("CAT", "1", "2", "0", 500).is_err());
+        let testnet = super::encode_intent_record_for_network(2, "CAT", "1", "2", "3000", 500)
+            .expect("valid Testnet intent terms");
+        assert_eq!(&testnet[..7], b"CATS\x02\x01\x02");
+        assert_eq!(super::intent_terms(&testnet).unwrap(), (3000, 500, 2));
+        assert_eq!(&super::intent_fill_record([0xab; 32], 2)[..7], b"CATS\x02\x02\x02");
+        assert!(super::encode_intent_record_for_network(3, "CAT", "1", "2", "3000", 500).is_err());
     }
     use super::*;
     use zcash_primitives::transaction::Transaction;
@@ -1063,6 +1082,33 @@ mod tests {
         let mut changed = offer.clone();
         changed.intent_record[46] ^= 1;
         assert!(verify_intent_offer(&changed).is_err());
+    }
+    #[test]
+    fn testnet_intent_offer_and_buyer_fill_keep_the_network_tag() {
+        let seller_key = SecretKey::from_secret_bytes([7; 32]).unwrap();
+        let buyer_key = SecretKey::from_secret_bytes([8; 32]).unwrap();
+        let display_txid = [0xabu8; 32];
+        let mut internal_txid = display_txid;
+        internal_txid.reverse();
+        let mut anchor = coin(0, &seller_key, 1, 2_000);
+        anchor.txid = internal_txid;
+        let record = encode_intent_record_for_network(2, "SALE", "100", "0", "1000", 100)
+            .unwrap();
+        let offer = seller_sign_intent_fill(
+            [anchor, coin(24, &seller_key, 0, 3_000)],
+            &seller_key,
+            record,
+            display_txid,
+        )
+        .unwrap();
+        assert_eq!(&offer.fill_record[..7], b"CATS\x02\x02\x02");
+        verify_intent_offer(&offer).unwrap();
+        let buyer = coin(25, &buyer_key, 0, 10_000);
+        let raw = buyer_fill_intent(&offer, buyer.clone(), &buyer_key, 1_000).unwrap();
+        verify_intent_fill(&offer, &buyer, &raw).unwrap();
+        let mut wrong_tag = offer.clone();
+        wrong_tag.fill_record[6] = 1;
+        assert!(verify_intent_offer(&wrong_tag).is_err());
     }
     #[test]
     fn real_v6_offer_survives_buyer_funding_and_binds_terms() {

@@ -12,11 +12,15 @@ const pubkey = Buffer.from(`02${'11'.repeat(32)}`, 'hex');
 const owner = createHash('ripemd160').update(createHash('sha256').update(pubkey).digest()).digest('hex');
 const script = `76a914${owner}88ac`;
 const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-const payload = Buffer.from(`1fc0${owner}`, 'hex');
-const checksum = createHash('sha256').update(createHash('sha256').update(payload).digest()).digest().subarray(0, 4);
-let addressValue = BigInt(`0x${Buffer.concat([payload, checksum]).toString('hex')}`);
-let source = '';
-while (addressValue) { source = alphabet[Number(addressValue % 58n)] + source; addressValue /= 58n; }
+function addressFor(prefix) {
+  const payload = Buffer.from(`${prefix}${owner}`, 'hex');
+  const checksum = createHash('sha256').update(createHash('sha256').update(payload).digest()).digest().subarray(0, 4);
+  let addressValue = BigInt(`0x${Buffer.concat([payload, checksum]).toString('hex')}`);
+  let address = '';
+  while (addressValue) { address = alphabet[Number(addressValue % 58n)] + address; addressValue /= 58n; }
+  return address;
+}
+const source = addressFor('1fc0');
 const terms = { ticker: 'CAT', amount: '1', nonce: '4', priceCatemoto: '5000', expiryHeight: '200' };
 const input = { source, terms, anchorCatemoto: '2000', rawHex: 'abcd' };
 
@@ -56,6 +60,23 @@ test('submits a matching intent after checking the relay nonce and seller anchor
   const f = fixture();
   assert.deepEqual(await submitIntent(f, input), { txid });
   assert.equal(f.calls.filter(call => call === 'sendrawtransaction').length, 1);
+});
+
+test('Testnet intent submission requires Testnet bytes, address, and relay', async () => {
+  const f = fixture();
+  const testnetSource = addressFor('0784');
+  const call = f.node.call;
+  f.node.call = (method, args) => method === 'getblockhash' && args[0] === 0
+    ? Promise.resolve('15999c77e978a180c2f3fe2ec8478f8123e5c923f20bedaaf1b156fc38c4dda2')
+    : method === 'validateaddress'
+      ? Promise.resolve({ isvalid: true, address: testnetSource, isscript: false })
+      : call(method, args);
+  f.relay.status = async () => ({ network: 'testnet', scannedHeight: 100, scannedHash: hash });
+  f.relay.get = async () => ({ network: 'testnet', scannedHeight: 100, nextNonce: '4' });
+  f.tx.vout[0].scriptPubKey.hex = `6a33${encodeIntent(terms, 'testnet').toString('hex')}`;
+  assert.deepEqual(await submitIntent(f, { ...input, source: testnetSource }), { txid });
+  f.relay.status = async () => ({ network: 'devnet', scannedHeight: 100, scannedHash: hash });
+  await assert.rejects(submitIntent(f, { ...input, source: testnetSource }), { code: 'relay_stale' });
 });
 
 test('decodes an unbroadcast intent locally when the node lacks decoderawtransaction', async () => {

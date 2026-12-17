@@ -207,7 +207,7 @@ export class OfferBook {
         const hash = await this.node.call('getblockhash', [height]);
         try {
           const [status, intent] = await Promise.all([this.relay.status(), this.relay.intent(id)]);
-          if (!status.error && status.network === 'devnet' &&
+          if (!status.error && status.network === row.intent.network &&
               status.scannedHeight === height && status.scannedHash === hash &&
               intent?.scannedHeight === height && intent.scannedHash === hash &&
               intent.id === `${id}:1` && intent.txid === id) {

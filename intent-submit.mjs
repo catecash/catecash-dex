@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { encodeIntent } from './intent-record.mjs';
+import { INTENT_NETWORKS, intentNetwork } from './intent-network.mjs';
 
-const DEVNET_GENESIS = '6b9c4d783359202111571c123309b2c0511d1bf9036f74dee4921f04e1f0a9cf';
 const RAW_HEX = /^[0-9a-f]+$/i;
 const HASH = /^[0-9a-f]{64}$/i;
 const DECIMAL = /^(0|[1-9][0-9]*)$/;
@@ -16,7 +16,7 @@ function amount(value) {
   return parsed;
 }
 
-function sellerScript(address) {
+function sellerScript(address, network) {
   const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
   if (typeof address !== 'string' || !address) throw fail('invalid_seller');
   let value = 0n;
@@ -29,7 +29,7 @@ function sellerScript(address) {
   if (hex.length % 2) hex = `0${hex}`;
   const zeros = address.match(/^1*/)[0].length;
   const bytes = Buffer.concat([Buffer.alloc(zeros), Buffer.from(value === 0n ? '' : hex, 'hex')]);
-  if (bytes.length !== 26 || bytes.subarray(0, 2).toString('hex') !== '1fc0')
+  if (bytes.length !== 26 || bytes.subarray(0, 2).toString('hex') !== INTENT_NETWORKS[network]?.p2pkh)
     throw fail('invalid_seller');
   const checksum = createHash('sha256').update(
     createHash('sha256').update(bytes.subarray(0, 22)).digest()).digest();
@@ -59,9 +59,6 @@ export async function submitIntent({ node, relay, decode }, input) {
         'amount,expiryHeight,nonce,priceCatemoto,ticker')
     throw fail('invalid_intent_request');
   const anchor = amount(input.anchorCatemoto);
-  let record;
-  try { record = encodeIntent(input.terms); }
-  catch { throw fail('invalid_intent_terms'); }
   const [genesis, tip, address, relayStatus, balance, snapshot, tx] = await Promise.all([
     node.call('getblockhash', [0]), node.call('getblockcount'),
     node.call('validateaddress', [input.source]), relay.status(),
@@ -69,19 +66,23 @@ export async function submitIntent({ node, relay, decode }, input) {
     relay.state(),
     decode(input.rawHex),
   ]);
-  if (genesis !== DEVNET_GENESIS) throw fail('wrong_network');
+  const network = intentNetwork(genesis);
+  if (!network) throw fail('wrong_network');
+  let record;
+  try { record = encodeIntent(input.terms, network); }
+  catch { throw fail('invalid_intent_terms'); }
   if (!Number.isSafeInteger(tip) || tip < 1) throw fail('node_unavailable');
-  if (relayStatus?.error || relayStatus?.network !== 'devnet' ||
+  if (relayStatus?.error || relayStatus?.network !== network ||
       relayStatus.scannedHeight !== tip || relayStatus.scannedHash !==
         await node.call('getblockhash', [tip]) ||
-      balance?.network !== 'devnet' || balance.scannedHeight !== tip ||
+      balance?.network !== network || balance.scannedHeight !== tip ||
       snapshot?.scannedHeight !== tip || snapshot.scannedHash !== relayStatus.scannedHash ||
       !snapshot.state?.activeIntents || !snapshot.state?.intents)
     throw fail('relay_stale');
   if (balance.nextNonce !== input.terms.nonce) throw fail('stale_nonce');
   if (!address?.isvalid || address.address !== input.source || address.isscript !== false)
     throw fail('invalid_seller');
-  const script = sellerScript(input.source);
+  const script = sellerScript(input.source, network);
   const activeId = snapshot.state.activeIntents[`${script.slice(6, 46)}:${input.terms.ticker}`];
   const active = snapshot.state.intents[activeId];
   if (active?.status === 'accepted' && active.expiryHeight > tip)

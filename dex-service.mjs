@@ -10,13 +10,18 @@ export class NodeRpc {
     const parsed = new URL(url);
     if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password)
       throw Error('invalid NODE_RPC_URL');
+    if (!authFile && !(parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1' &&
+        parsed.port === '34352')) throw Error('NODE_RPC_AUTH_FILE required');
     this.url = url; this.authFile = authFile;
   }
   async call(method, params = []) {
-    const auth = (await readFile(this.authFile, 'utf8')).trim();
-    const response = await fetch(this.url, { method: 'POST', headers: {
-      'content-type': 'application/json', authorization: `Basic ${Buffer.from(auth).toString('base64')}`
-    }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    const headers = { 'content-type': 'application/json' };
+    if (this.authFile) {
+      const auth = (await readFile(this.authFile, 'utf8')).trim();
+      headers.authorization = `Basic ${Buffer.from(auth).toString('base64')}`;
+    }
+    const response = await fetch(this.url, { method: 'POST', headers,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     signal: AbortSignal.timeout(15_000) });
     if (!response.ok) throw Error(`node HTTP ${response.status}`);
     const body = await response.json();
@@ -137,8 +142,8 @@ export function makeServer(book) {
 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   const { NODE_RPC_URL, NODE_RPC_AUTH_FILE, RELAY_URL, OFFER_DB, WRITER_BIN } = process.env;
-  if (![NODE_RPC_URL, NODE_RPC_AUTH_FILE, RELAY_URL, OFFER_DB, WRITER_BIN].every(Boolean))
-    throw Error('NODE_RPC_URL, NODE_RPC_AUTH_FILE, RELAY_URL, OFFER_DB, WRITER_BIN required');
+  if (![NODE_RPC_URL, RELAY_URL, OFFER_DB, WRITER_BIN].every(Boolean))
+    throw Error('NODE_RPC_URL, RELAY_URL, OFFER_DB, WRITER_BIN required');
   const book = new OfferBook({ node: new NodeRpc(NODE_RPC_URL, NODE_RPC_AUTH_FILE),
     relay: new Relay(RELAY_URL), path: OFFER_DB,
     verify: request => verifyWithWriter(WRITER_BIN, request) });

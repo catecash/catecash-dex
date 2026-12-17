@@ -20,6 +20,20 @@ test('Devnet intent and fill have exact distinct canonical bytes', () => {
   assert.equal(decodeSale(Buffer.from(intentHex, 'hex')), null);
 });
 
+test('Testnet intent and fill bind the Testnet tag and reject Devnet decoding', () => {
+  const testIntent = encodeIntent(intent, 'testnet');
+  const testFill = encodeFill(fill, 'testnet');
+  assert.equal(testIntent.toString('hex'), intentHex.slice(0, 12) + '02' + intentHex.slice(14));
+  assert.equal(testFill.toString('hex'), fillHex.slice(0, 12) + '02' + fillHex.slice(14));
+  assert.deepEqual(decodeIntent(testIntent, 'testnet'), intent);
+  assert.deepEqual(decodeFill(testFill, 'testnet'), fill);
+  assert.equal(decodeIntent(testIntent), null);
+  assert.equal(decodeFill(testFill), null);
+  assert.deepEqual(intentRecordFromOutput(output(testIntent.toString('hex')), 'testnet'),
+    { kind: 'intent', ...intent });
+  assert.throws(() => encodeIntent(intent, 'mainnet'));
+});
+
 test('new records reject malformed fields, other versions and noncanonical pushes', () => {
   assert.throws(() => encodeIntent({ ...intent, ticker: 'sale' }));
   assert.throws(() => encodeIntent({ ...intent, amount: '0' }));
