@@ -11,6 +11,36 @@ This release uses the intent DEX: the relay applies CATE-20 accounting from
 confirmed records. A competing same-ticker inscription during an accepted
 intent can confirm and pay a CATE fee while its token transfer is ignored.
 
+## Private preparation evidence (2026-12-17)
+
+- The shadow Mainnet token replay used future intent activation height `80311`.
+  At the same tip as the live indexer, height `79875`, both reported block hash
+  `0260a3ba9dc4dcf213f3c9495a93ca9d0ce4ebd75312118243685e884aefd5f6`.
+  Their canonical ledger SHA-256 matched at
+  `bc246bef3cd9b0a8d84d965ea66b39cba0960cb369b08fe30d0f35152c511e6b`,
+  and their confirmed-block prefix JSON SHA-256 matched at
+  `1ed44f248e0cc392c35e214d0ba83173c84f5112a73a8a856c074c664f59aa86`.
+- A source-only ARM64 DEX image was built and verified locally from reviewed
+  source commit `0e8f335`. Its OCI archive SHA-256 is
+  `7c5271f3345f1cad34c8f163a0749c9ac942d1bc0accd8c9c57097fa7d21dc7b`,
+  OCI index digest is
+  `sha256:800b32435feeb30b9f4f1952368c4dbc7e65270bed8e5874cf7e8e24c49813c9`,
+  and imported image config ID is
+  `eba1b38a389543f9f4e76c082b22b71ef29605f3bbd71954fb3f1678ca2a771d`.
+  The local provenance manifest is
+  `/private/tmp/catecash-dex-mainnet-arm64-0e8f335-provenance.json` (SHA-256
+  `56ee51f82f31e8f698e4ec7092cd395964c393df6563423532a4dcad011cd8df`).
+- The private DEX candidate returned `200` and `[]` from loopback
+  `/offers`, and `404` for an unknown offer. Public `/dex/offers` and
+  `/intent/zero-ID` still returned `404`.
+- The iOS binding prerelease `ios-binding-90ad1ce70` was built locally with
+  Xcode 27.2; its release asset SHA-256 is
+  `36c291dba5a4f27df03ffd84ec559997c7e7da840e57e84ba9d7db092bdcbe8f`.
+  This does not establish a mobile Release build or funded trade.
+- Live Mainnet services and the live indexer's unset intent activation remain
+  unchanged. The Mainnet project wallets are unfunded, and the mobile PR #5
+  funded Testnet ignored-spend smoke is blocked. No public cutover has occurred.
+
 ## Private promotion gates
 
 1. Merge reviewed relay, DEX writer, wallet binding, and mobile revisions.
