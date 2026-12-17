@@ -56,6 +56,7 @@ export class OfferBook {
     this.node = node; this.relay = relay; this.verify = verify; this.path = path;
     this.offers = new Map();
     this.busy = new Set();
+    this.saveTail = Promise.resolve();
   }
   async load() {
     try {
@@ -70,9 +71,14 @@ export class OfferBook {
     } catch (e) { if (e.code !== 'ENOENT') throw e; }
   }
   async save() {
-    const temp = `${this.path}.tmp`;
-    await writeFile(temp, JSON.stringify({ version: 1, offers: [...this.offers.values()] }), { mode: 0o600 });
-    await rename(temp, this.path);
+    const snapshot = JSON.stringify({ version: 1, offers: [...this.offers.values()] });
+    const save = this.saveTail.then(async () => {
+      const temp = `${this.path}.tmp`;
+      await writeFile(temp, snapshot, { mode: 0o600 });
+      await rename(temp, this.path);
+    });
+    this.saveTail = save.catch(() => {});
+    return save;
   }
   list() { return [...this.offers.values()].map(({ id, sale, intent, seller, status, txid, relayTip }) =>
     ({ id, sale: sale ?? null, intent: intent ?? null, seller, status, txid: txid ?? null, relayTip })); }

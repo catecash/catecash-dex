@@ -73,7 +73,7 @@ pub fn encode_intent_record_for_network(
         }
         text.parse().map_err(|_| "integer out of range".into())
     }
-    if !matches!(network_tag, 1 | 2)
+    if !matches!(network_tag, 1 | 2 | 3)
         || ticker.is_empty()
         || ticker.len() > 8
         || !ticker.bytes().all(|byte| byte.is_ascii_uppercase())
@@ -103,6 +103,7 @@ fn branch_for_network(network_tag: u8) -> Result<BranchId, String> {
     match network_tag {
         1 => Ok(BranchId::Catecash),
         2 => Ok(BranchId::CatecashTestnet),
+        3 => Ok(BranchId::CatecashMainnet),
         _ => Err("unsupported Catecash network".into()),
     }
 }
@@ -142,7 +143,7 @@ fn intent_terms(record: &[u8]) -> Result<(u64, u32, u8), String> {
     if record.len() != 51
         || &record[..4] != b"CATS"
         || record[4..6] != [2, 1]
-        || !matches!(record[6], 1 | 2)
+        || !matches!(record[6], 1 | 2 | 3)
     {
         return Err("invalid intent record".into());
     }
@@ -1048,7 +1049,11 @@ mod tests {
             &super::intent_fill_record([0xab; 32], 2)[..7],
             b"CATS\x02\x02\x02"
         );
-        assert!(super::encode_intent_record_for_network(3, "CAT", "1", "2", "3000", 500).is_err());
+        let mainnet = super::encode_intent_record_for_network(3, "CAT", "1", "2", "3000", 500)
+            .expect("valid Mainnet intent terms");
+        assert_eq!(&mainnet[..7], b"CATS\x02\x01\x03");
+        assert_eq!(super::intent_terms(&mainnet).unwrap(), (3000, 500, 3));
+        assert!(super::encode_intent_record_for_network(4, "CAT", "1", "2", "3000", 500).is_err());
     }
     use super::*;
     use zcash_primitives::transaction::Transaction;
@@ -1165,9 +1170,14 @@ mod tests {
                 .unwrap();
         let funding_tx = Transaction::read(funded.as_slice(), BranchId::CatecashTestnet).unwrap();
         assert_eq!(funding_tx.consensus_branch_id(), BranchId::CatecashTestnet);
-        assert!(
+        let mainnet_funded =
             fund_buyer_for_network(3, source.clone(), &seller, &buyer_pub, 30_000, 5_000, 50)
-                .is_err()
+                .unwrap();
+        let mainnet_funding =
+            Transaction::read(mainnet_funded.as_slice(), BranchId::CatecashMainnet).unwrap();
+        assert_eq!(
+            mainnet_funding.consensus_branch_id(),
+            BranchId::CatecashMainnet
         );
 
         let record = encode_intent_record_for_network(2, "SALE", "100", "0", "1000", 100).unwrap();
@@ -1177,6 +1187,25 @@ mod tests {
         let intent_tx = Transaction::read(raw.as_slice(), BranchId::CatecashTestnet).unwrap();
         assert_eq!(intent_tx.consensus_branch_id(), BranchId::CatecashTestnet);
         assert!(build_intent_for_network(1, source, &seller, record, 50, 2_000, 5_000).is_err());
+
+        let mainnet_record =
+            encode_intent_record_for_network(3, "SALE", "100", "0", "1000", 100).unwrap();
+        let mainnet_raw = build_intent_for_network(
+            3,
+            coin(20, &seller, 0, 100_000),
+            &seller,
+            mainnet_record,
+            50,
+            2_000,
+            5_000,
+        )
+        .unwrap();
+        let mainnet_intent =
+            Transaction::read(mainnet_raw.as_slice(), BranchId::CatecashMainnet).unwrap();
+        assert_eq!(
+            mainnet_intent.consensus_branch_id(),
+            BranchId::CatecashMainnet
+        );
     }
     #[test]
     fn intent_transaction_signs_carrier_anchor_and_change() {
@@ -1300,36 +1329,49 @@ mod tests {
         assert!(verify_intent_offer(&changed).is_err());
     }
     #[test]
-    fn testnet_intent_offer_and_buyer_fill_keep_the_network_tag() {
+    fn intent_offer_and_buyer_fill_keep_the_network_tag() {
         let seller_key = SecretKey::from_secret_bytes([7; 32]).unwrap();
         let buyer_key = SecretKey::from_secret_bytes([8; 32]).unwrap();
         let display_txid = [0xabu8; 32];
         let mut internal_txid = display_txid;
         internal_txid.reverse();
-        let mut anchor = coin(0, &seller_key, 1, 2_000);
-        anchor.txid = internal_txid;
-        let record = encode_intent_record_for_network(2, "SALE", "100", "0", "1000", 100).unwrap();
-        let offer = seller_sign_intent_fill_for_network(
-            2,
-            [anchor, coin(24, &seller_key, 0, 3_000)],
-            &seller_key,
-            record,
-            display_txid,
-        )
-        .unwrap();
-        assert_eq!(&offer.fill_record[..7], b"CATS\x02\x02\x02");
-        verify_intent_offer_for_network(2, &offer).unwrap();
-        let buyer = coin(25, &buyer_key, 0, 10_000);
-        let raw =
-            buyer_fill_intent_for_network(2, &offer, buyer.clone(), &buyer_key, 1_000).unwrap();
-        let tx = Transaction::read(raw.as_slice(), BranchId::CatecashTestnet).unwrap();
-        assert_eq!(tx.consensus_branch_id(), BranchId::CatecashTestnet);
-        verify_intent_fill_for_network(2, &offer, &buyer, &raw).unwrap();
-        assert!(verify_intent_offer(&offer).is_err());
-        assert!(verify_intent_fill_for_network(1, &offer, &buyer, &raw).is_err());
-        let mut wrong_tag = offer.clone();
-        wrong_tag.fill_record[6] = 1;
-        assert!(verify_intent_offer_for_network(2, &wrong_tag).is_err());
+        for (network_tag, branch) in [
+            (2, BranchId::CatecashTestnet),
+            (3, BranchId::CatecashMainnet),
+        ] {
+            let mut anchor = coin(0, &seller_key, 1, 2_000);
+            anchor.txid = internal_txid;
+            let record =
+                encode_intent_record_for_network(network_tag, "SALE", "100", "0", "1000", 100)
+                    .unwrap();
+            let offer = seller_sign_intent_fill_for_network(
+                network_tag,
+                [anchor, coin(24, &seller_key, 0, 3_000)],
+                &seller_key,
+                record,
+                display_txid,
+            )
+            .unwrap();
+            assert_eq!(offer.fill_record[6], network_tag);
+            verify_intent_offer_for_network(network_tag, &offer).unwrap();
+            let buyer = coin(25, &buyer_key, 0, 10_000);
+            let raw = buyer_fill_intent_for_network(
+                network_tag,
+                &offer,
+                buyer.clone(),
+                &buyer_key,
+                1_000,
+            )
+            .unwrap();
+            let tx = Transaction::read(raw.as_slice(), branch).unwrap();
+            assert_eq!(tx.consensus_branch_id(), branch);
+            verify_intent_fill_for_network(network_tag, &offer, &buyer, &raw).unwrap();
+            assert!(verify_intent_offer(&offer).is_err());
+            assert!(verify_intent_fill_for_network(1, &offer, &buyer, &raw).is_err());
+            let mut wrong_tag = offer.clone();
+            wrong_tag.fill_record[6] = 1;
+            assert!(verify_intent_offer_for_network(network_tag, &wrong_tag).is_err());
+        }
     }
     #[test]
     fn real_v6_offer_survives_buyer_funding_and_binds_terms() {

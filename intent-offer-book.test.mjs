@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { encodeIntent, encodeFill } from './intent-record.mjs';
 import { OfferBook } from './offer-book.mjs';
@@ -68,6 +68,30 @@ async function fixture() {
     setRelayFillTxid: id => { relayFillTxid = id; },
     setLive: flag => { live = flag; }, setValid: flag => { valid = flag; } };
 }
+
+test('concurrent saves persist every offer and a failed save remains retryable', async () => {
+  const f = await fixture();
+  const saves = [];
+  for (let index = 0; index < 16; index++) {
+    const id = index.toString(16).padStart(64, '0');
+    f.book.offers.set(id, { id, seller, status: 'awaiting_signature' });
+    saves.push(f.book.save());
+  }
+  await Promise.all(saves);
+  const reopened = new OfferBook({ node: f.node, relay: f.relay,
+    verify: f.verify, path: f.path });
+  await reopened.load();
+  assert.equal(reopened.offers.size, 16);
+
+  await rm(dirname(f.path), { recursive: true, force: true });
+  await assert.rejects(f.book.save(), { code: 'ENOENT' });
+  await mkdir(dirname(f.path));
+  await f.book.save();
+  const recovered = new OfferBook({ node: f.node, relay: f.relay,
+    verify: f.verify, path: f.path });
+  await recovered.load();
+  assert.equal(recovered.offers.size, 16);
+});
 
 test('public handoff lists signed intent, broadcasts buyer fill, and completes only after relay applies it', async () => {
   const f = await fixture();

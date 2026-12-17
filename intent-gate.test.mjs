@@ -45,6 +45,21 @@ test('Testnet signing accepts only a Testnet relay and genesis', async () => {
   await assert.rejects(requireAcceptedIntent(node, relay, txid), { code: 'relay_stale' });
 });
 
+test('Mainnet signing accepts only a Mainnet relay and genesis', async () => {
+  const node = { async call(method, params = []) {
+    if (method === 'getblockcount') return 10;
+    if (method === 'getblockhash') return params[0] === 0
+      ? '050bf7476db81684aeb38337fc931bd8bc4480fde43fb0a14fef172f85c5c323' : hash;
+    throw Error(method);
+  } };
+  let network = 'mainnet';
+  const relay = { async status() { return { network, scannedHeight: 10, scannedHash: hash }; },
+    async intent() { return { ...accepted, network }; } };
+  assert.equal((await requireAcceptedIntent(node, relay, txid)).network, 'mainnet');
+  network = 'testnet';
+  await assert.rejects(requireAcceptedIntent(node, relay, txid), { code: 'relay_stale' });
+});
+
 test('expired, absent, or differently identified intent cannot authorize signing', async () => {
   const f = fixture();
   f.setIntent({ ...accepted, status: 'expired' });

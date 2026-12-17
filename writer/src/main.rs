@@ -99,6 +99,7 @@ fn network_tag(network: Option<String>) -> Result<u8, String> {
     match network.as_deref().unwrap_or("devnet") {
         "devnet" => Ok(1),
         "testnet" => Ok(2),
+        "mainnet" => Ok(3),
         _ => Err("unsupported Catecash network".into()),
     }
 }
@@ -120,6 +121,7 @@ fn decode_transaction(raw_hex: String, network_tag: u8) -> Result<String, String
     let branch = match network_tag {
         1 => BranchId::Catecash,
         2 => BranchId::CatecashTestnet,
+        3 => BranchId::CatecashMainnet,
         _ => return Err("unsupported Catecash network".into()),
     };
     let tx = Transaction::read(&mut reader, branch).map_err(|_| "invalid Catecash transaction")?;
@@ -374,6 +376,26 @@ mod tests {
         assert_eq!(decoded["vout"][1]["valueZat"], 2_000);
         assert_eq!(network_tag(None).unwrap(), 1);
         assert_eq!(network_tag(Some("testnet".into())).unwrap(), 2);
-        assert!(network_tag(Some("mainnet".into())).is_err());
+        assert_eq!(network_tag(Some("mainnet".into())).unwrap(), 3);
+        assert!(network_tag(Some("zcash".into())).is_err());
+    }
+
+    #[test]
+    fn decodes_mainnet_intent_only_in_mainnet_domain() {
+        let secret = SecretKey::from_secret_bytes([4; 32]).unwrap();
+        let source = Coin {
+            txid: [20; 32],
+            vout: 0,
+            value_zat: 100_000,
+            pubkey: PublicKey::from_secret_key(&secret).serialize().to_vec(),
+            script_sig: vec![],
+        };
+        let record = encode_intent_record_for_network(3, "SALE", "100", "0", "1000", 100).unwrap();
+        let raw = build_intent_for_network(3, source, &secret, record, 50, 2_000, 5_000).unwrap();
+        let hex = hex::encode(raw);
+        assert!(decode_transaction(hex.clone(), 2).is_err());
+        let decoded: serde_json::Value =
+            serde_json::from_str(&decode_transaction(hex, 3).unwrap()).unwrap();
+        assert_eq!(decoded["vout"][1]["valueZat"], 2_000);
     }
 }

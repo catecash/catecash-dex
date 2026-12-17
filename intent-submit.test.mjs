@@ -79,6 +79,23 @@ test('Testnet intent submission requires Testnet bytes, address, and relay', asy
   await assert.rejects(submitIntent(f, { ...input, source: testnetSource }), { code: 'relay_stale' });
 });
 
+test('Mainnet intent submission requires Mainnet bytes, address, and relay', async () => {
+  const f = fixture();
+  const mainnetSource = addressFor('0684');
+  const call = f.node.call;
+  f.node.call = (method, args) => method === 'getblockhash' && args[0] === 0
+    ? Promise.resolve('050bf7476db81684aeb38337fc931bd8bc4480fde43fb0a14fef172f85c5c323')
+    : method === 'validateaddress'
+      ? Promise.resolve({ isvalid: true, address: mainnetSource, isscript: false })
+      : call(method, args);
+  f.relay.status = async () => ({ network: 'mainnet', scannedHeight: 100, scannedHash: hash });
+  f.relay.get = async () => ({ network: 'mainnet', scannedHeight: 100, nextNonce: '4' });
+  f.tx.vout[0].scriptPubKey.hex = `6a33${encodeIntent(terms, 'mainnet').toString('hex')}`;
+  assert.deepEqual(await submitIntent(f, { ...input, source: mainnetSource }), { txid });
+  f.relay.status = async () => ({ network: 'testnet', scannedHeight: 100, scannedHash: hash });
+  await assert.rejects(submitIntent(f, { ...input, source: mainnetSource }), { code: 'relay_stale' });
+});
+
 test('decodes an unbroadcast intent locally when the node lacks decoderawtransaction', async () => {
   const f = fixture();
   f.decode = async rawHex => {

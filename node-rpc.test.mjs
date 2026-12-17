@@ -28,7 +28,7 @@ let text = '';
 process.stdin.on('data', chunk => { text += chunk; });
 process.stdin.on('end', () => {
   const request = JSON.parse(text);
-  if (request.network !== 'testnet') process.exit(1);
+  if (!['testnet', 'mainnet'].includes(request.network)) process.exit(1);
   process.stdout.write(request.operation === 'decode_transaction'
     ? JSON.stringify({ network: request.network }) : 'true');
 });
@@ -39,6 +39,9 @@ process.stdin.on('end', () => {
     assert.deepEqual(await decodeWithWriter(binary, '00', 'testnet'), { network: 'testnet' });
     await assert.rejects(verifyWithWriter(binary, { operation: 'verify_offer' }, 'testnet'),
       /Devnet only/);
-    await assert.rejects(decodeWithWriter(binary, '00', 'mainnet'), /unsupported/);
+    await verifyWithWriter(binary, { operation: 'verify_intent_offer' }, 'mainnet');
+    assert.deepEqual(await decodeWithWriter(binary, '00', 'mainnet'), { network: 'mainnet' });
+    await assert.rejects(verifyWithWriter(binary, { operation: 'verify_offer' }, 'mainnet'),
+      /Devnet only/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
