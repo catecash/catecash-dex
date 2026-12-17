@@ -207,7 +207,7 @@ export class OfferBook {
         const hash = await this.node.call('getblockhash', [height]);
         try {
           const [status, intent] = await Promise.all([this.relay.status(), this.relay.intent(id)]);
-          if (!status.error && status.network === 'devnet' &&
+          if (!status.error && status.network === row.intent.network &&
               status.scannedHeight === height && status.scannedHash === hash &&
               intent?.scannedHeight === height && intent.scannedHash === hash &&
               intent.id === `${id}:1` && intent.txid === id) {
@@ -218,15 +218,27 @@ export class OfferBook {
           }
         } catch { /* Keep native confirmation visible while the relay catches up. */ }
       }
-    } else if (row.status === 'awaiting_signature' || row.status === 'open') {
+    } else if (row.status === 'awaiting_signature' || row.status === 'open' ||
+               row.status === 'stale') {
       try {
         const intent = await this.readyToSign(id);
         if (row.offer) await validateAcceptedIntentOffer({ node: this.node,
           relay: this.relay, offer: row.offer, verify: this.verify });
         row.intent = intent;
+        row.status = row.offer ? 'open' : 'awaiting_signature';
       } catch (e) {
         const height = await this.node.call('getblockcount');
         row.status = height >= row.intent.expiryHeight ? 'expired' : 'stale';
+        if (row.status === 'stale' && row.offer) {
+          try {
+            for (const coin of row.offer.seller) {
+              if (!await this.node.call('gettxout', [displayTxid(coin), coin.vout, true])) {
+                row.status = 'spent';
+                break;
+              }
+            }
+          } catch { /* Keep stale status if the node cannot check the outpoints. */ }
+        }
       }
     }
     await this.save();

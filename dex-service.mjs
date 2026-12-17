@@ -10,13 +10,18 @@ export class NodeRpc {
     const parsed = new URL(url);
     if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password)
       throw Error('invalid NODE_RPC_URL');
+    if (!authFile && !(parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1' &&
+        parsed.port === '34352')) throw Error('NODE_RPC_AUTH_FILE required');
     this.url = url; this.authFile = authFile;
   }
   async call(method, params = []) {
-    const auth = (await readFile(this.authFile, 'utf8')).trim();
-    const response = await fetch(this.url, { method: 'POST', headers: {
-      'content-type': 'application/json', authorization: `Basic ${Buffer.from(auth).toString('base64')}`
-    }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    const headers = { 'content-type': 'application/json' };
+    if (this.authFile) {
+      const auth = (await readFile(this.authFile, 'utf8')).trim();
+      headers.authorization = `Basic ${Buffer.from(auth).toString('base64')}`;
+    }
+    const response = await fetch(this.url, { method: 'POST', headers,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     signal: AbortSignal.timeout(15_000) });
     if (!response.ok) throw Error(`node HTTP ${response.status}`);
     const body = await response.json();
@@ -41,8 +46,16 @@ export class Relay {
   intent(txid) { return this.get(`/intent/${txid}`); }
 }
 
-export async function verifyWithWriter(binary, request) {
+function writerNetwork(network) {
+  if (!['devnet', 'testnet'].includes(network)) throw Error('unsupported Catecash network');
+  return network;
+}
+
+export async function verifyWithWriter(binary, request, network = 'devnet') {
   if (!['verify_offer', 'verify_fill', 'verify_intent_offer', 'verify_intent_fill'].includes(request.operation)) throw Error('invalid verifier operation');
+  writerNetwork(network);
+  if (network === 'testnet' && ['verify_offer', 'verify_fill'].includes(request.operation))
+    throw Error('legacy sale is Devnet only');
   return new Promise((resolve, reject) => {
     const child = spawn(binary, [], { stdio: ['pipe', 'pipe', 'pipe'], timeout: 15_000 });
     let stdout = '', stderr = '';
@@ -51,7 +64,22 @@ export async function verifyWithWriter(binary, request) {
     child.on('error', reject);
     child.on('close', code => code === 0 && stdout.trim() === 'true'
       ? resolve() : reject(Error(`signature verifier rejected: ${stderr.trim().slice(0, 200)}`)));
-    child.stdin.end(JSON.stringify(request));
+    child.stdin.end(JSON.stringify({ ...request, network }));
+  });
+}
+export async function decodeWithWriter(binary, rawHex, network = 'devnet') {
+  writerNetwork(network);
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, [], { stdio: ['pipe', 'pipe', 'pipe'], timeout: 15_000 });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; if (stdout.length > 220_000) child.kill(); });
+    child.stderr.on('data', chunk => { stderr += chunk; if (stderr.length > 1024) child.kill(); });
+    child.on('error', reject);
+    child.on('close', code => {
+      if (code !== 0) return reject(Error(`transaction decoder rejected: ${stderr.trim().slice(0, 200)}`));
+      try { resolve(JSON.parse(stdout)); } catch { reject(Error('invalid decoder response')); }
+    });
+    child.stdin.end(JSON.stringify({ operation: 'decode_transaction', raw_hex: rawHex, network }));
   });
 }
 async function body(request) {
@@ -99,6 +127,8 @@ export function makeServer(book) {
       }
       return send(404, { error: 'not_found' });
     } catch (e) {
+      if (request.method === 'POST' && url.pathname === '/intents')
+        console.warn('DEX intent rejected', e?.code ?? 'unexpected', e?.message);
       const publicErrors = new Set(['invalid_sale', 'invalid_coin', 'invalid_seller', 'offer_expired',
         'relay_stale', 'relay_sale_inert', 'prevout_mismatch', 'outpoint_spent', 'offer_too_large',
         'offer_not_found', 'offer_not_open', 'invalid_raw_transaction', 'invalid_buyer', 'self_trade',
@@ -107,10 +137,12 @@ export function makeServer(book) {
         'intent_not_listed', 'intent_offer_mismatch', 'intent_chain_mismatch',
         'wrong_intent_anchor', 'wrong_seller_coin', 'seller_prevout_mismatch',
         'seller_outpoint_spent', 'invalid_intent_request', 'invalid_intent_terms',
-        'invalid_anchor', 'stale_nonce', 'invalid_seller', 'invalid_seller_signature',
+        'invalid_anchor', 'stale_nonce', 'active_intent', 'invalid_seller', 'invalid_seller_signature',
         'intent_expired',
         'intent_transaction_mismatch', 'seller_funding_invalid', 'intent_fee_invalid',
         'broadcast_unknown', 'node_rejected', 'wrong_network']);
+      if (!publicErrors.has(e?.code))
+        console.error('unexpected DEX request failure', e?.name, e?.message);
       return send(e.code === 'offer_not_found' ? 404 : 400,
         { error: publicErrors.has(e.code) ? e.code : 'request_rejected' });
     }
@@ -119,11 +151,13 @@ export function makeServer(book) {
 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   const { NODE_RPC_URL, NODE_RPC_AUTH_FILE, RELAY_URL, OFFER_DB, WRITER_BIN } = process.env;
-  if (![NODE_RPC_URL, NODE_RPC_AUTH_FILE, RELAY_URL, OFFER_DB, WRITER_BIN].every(Boolean))
-    throw Error('NODE_RPC_URL, NODE_RPC_AUTH_FILE, RELAY_URL, OFFER_DB, WRITER_BIN required');
+  if (![NODE_RPC_URL, RELAY_URL, OFFER_DB, WRITER_BIN].every(Boolean))
+    throw Error('NODE_RPC_URL, RELAY_URL, OFFER_DB, WRITER_BIN required');
+  const network = writerNetwork(process.env.NETWORK ?? 'devnet');
   const book = new OfferBook({ node: new NodeRpc(NODE_RPC_URL, NODE_RPC_AUTH_FILE),
     relay: new Relay(RELAY_URL), path: OFFER_DB,
-    verify: request => verifyWithWriter(WRITER_BIN, request) });
+    verify: request => verifyWithWriter(WRITER_BIN, request, network) });
+  book.decode = rawHex => decodeWithWriter(WRITER_BIN, rawHex, network);
   await book.load();
   makeServer(book).listen(Number(process.env.PORT ?? 8090), process.env.HOST ?? '127.0.0.1');
 }

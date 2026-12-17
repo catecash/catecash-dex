@@ -10,14 +10,19 @@ import { OfferBook } from './offer-book.mjs';
 import { makeServer, verifyWithWriter } from './dex-service.mjs';
 
 const offer = JSON.parse(readFileSync(new URL('./fixtures/wallet-signed-offer.json', import.meta.url)));
+const fill = JSON.parse(readFileSync(new URL('./fixtures/wallet-completed-fill.json', import.meta.url)));
 const txid = Buffer.from(offer.intent_txid).toString('hex');
 const secondTxid = Buffer.from(offer.seller[1].txid).reverse().toString('hex');
+const buyerTxid = Buffer.from(fill.buyer.txid).reverse().toString('hex');
 const terms = decodeIntent(offer.intent_record);
 const genesis = '6b9c4d783359202111571c123309b2c0511d1bf9036f74dee4921f04e1f0a9cf';
 const hash = 'aa'.repeat(32);
 const seller = createHash('ripemd160').update(createHash('sha256')
   .update(Buffer.from(offer.seller[0].pubkey)).digest()).digest('hex');
 const script = `76a914${seller}88ac`;
+const buyer = createHash('ripemd160').update(createHash('sha256')
+  .update(Buffer.from(fill.buyer.pubkey)).digest()).digest('hex');
+const buyerScript = `76a914${buyer}88ac`;
 
 async function fixture() {
   let height = 60, relayHeight = 60, status = 'accepted', live = true, amount = terms.amount;
@@ -30,10 +35,16 @@ async function fixture() {
         { valueZat: offer.seller[0].value_zat, scriptPubKey: { hex: script } }] };
       if (args[0] === secondTxid) return { confirmations: 10, vout: [
         { valueZat: offer.seller[1].value_zat, scriptPubKey: { hex: script } }] };
+      if (args[0] === buyerTxid) return { confirmations: 10, vout: [
+        { valueZat: fill.buyer.value_zat, scriptPubKey: { hex: buyerScript } }] };
       throw Error(method);
     }
     if (method === 'gettxout') return live ? { confirmations: 10,
-      scriptPubKey: { hex: script } } : null;
+      scriptPubKey: { hex: args[0] === buyerTxid ? buyerScript : script } } : null;
+    if (method === 'sendrawtransaction') {
+      assert.equal(args[0], fill.rawHex);
+      return 'dd'.repeat(32);
+    }
     throw Error(method);
   } };
   const relay = { source: 'http://relay.example',
@@ -47,7 +58,8 @@ async function fixture() {
       confirmations: relayHeight - 50, intentActivationHeight: 1, status }; } };
   const verify = request => process.env.CATE20_WRITER_BIN
     ? verifyWithWriter(process.env.CATE20_WRITER_BIN, request)
-    : Promise.resolve(assert.equal(request.operation, 'verify_intent_offer'));
+    : Promise.resolve(assert(['verify_intent_offer', 'verify_intent_fill']
+      .includes(request.operation)));
   const path = join(mkdtempSync(join(tmpdir(), 'cate-wallet-offer-')), 'offers.json');
   const book = new OfferBook({ node, relay, verify, path });
   const server = makeServer(book);
@@ -94,6 +106,18 @@ test('the DEX rejects changed, expired, stale, and spent wallet offers', async (
     assert.equal(posted.status, 400);
     assert.equal(posted.body.error, code);
   }
+});
+
+test('the wallet completed fill reaches the DEX unchanged with exact seller payment', async () => {
+  const f = await fixture();
+  assert.equal(offer.payout_zat, offer.seller[0].value_zat +
+    offer.seller[1].value_zat + Number(terms.priceCatemoto));
+  assert.equal((await f.invoke('POST', `/intents/${txid}/list`)).status, 201);
+  assert.equal((await f.invoke('POST', '/offers', { offer })).status, 201);
+  const posted = await f.invoke('POST', `/offers/${txid}/fill`, fill);
+  assert.equal(posted.status, 200);
+  assert.equal(posted.body.status, 'broadcast');
+  assert.equal(posted.body.txid, 'dd'.repeat(32));
 });
 
 test('the writer rejects an altered wallet signature before the DEX opens an offer',

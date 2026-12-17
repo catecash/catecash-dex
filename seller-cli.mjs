@@ -16,7 +16,7 @@ function options(argv) {
     if (!name.startsWith('--') || opts[name] !== undefined) throw Error('bad or duplicate option');
     opts[name] = rest[i + 1];
   }
-  for (const name of ['--rpc-url', '--rpc-auth-file', '--writer-bin', '--key-file'])
+  for (const name of ['--rpc-url', '--writer-bin', '--key-file'])
     if (!opts[name]) throw Error(`${name} required`);
   return { command, opts };
 }

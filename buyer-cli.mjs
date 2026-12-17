@@ -15,7 +15,7 @@ async function main() {
       throw Error('bad or duplicate option');
     opts[argv[i]] = argv[i + 1];
   }
-  for (const name of ['--rpc-url', '--rpc-auth-file', '--relay-url', '--writer-bin',
+  for (const name of ['--rpc-url', '--relay-url', '--writer-bin',
     '--key-file', '--offer-file', '--buyer-coin-file', '--fee-zat'])
     if (!opts[name]) throw Error(`${name} required`);
   const feeZat = Number(opts['--fee-zat']);

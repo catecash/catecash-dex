@@ -65,6 +65,30 @@ test('local seller builds an intent and signs a fill only after accepted relay s
   assert.equal(f.calls[2].operation, 'verify_intent_offer');
 });
 
+test('Testnet seller signs the Testnet intent and matching fill carrier', async () => {
+  const f = fixture();
+  const testRecord = encodeIntent(terms, 'testnet');
+  const call = f.node.call;
+  f.node.call = (method, args = []) => method === 'getblockhash' && args[0] === 0
+    ? Promise.resolve('15999c77e978a180c2f3fe2ec8478f8123e5c923f20bedaaf1b156fc38c4dda2')
+    : call(method, args);
+  f.relay.status = async () => ({ network: 'testnet', scannedHeight: 50,
+    scannedHash: 'aa'.repeat(32), error: null });
+  f.relay.intent = async () => ({ id: `${intentTxid}:1`, txid: intentTxid,
+    anchorVout: 1, seller: owner, ...terms, expiryHeight: 100,
+    status: 'accepted', network: 'testnet', acceptedHeight: 41,
+    scannedHeight: 50, scannedHash: 'aa'.repeat(32), tip: 50, intentActivationHeight: 1 });
+  f.setCarrier(`6a33${testRecord.toString('hex')}`);
+  const sign = async request => ({ seller: request.seller,
+    intent_record: [...testRecord], intent_txid: [...Buffer.from(intentTxid, 'hex')],
+    fill_record: [...encodeFill({ intentTxid, intentVout: '1' }, 'testnet')] });
+  const signed = await signAcceptedIntentOffer({ node: f.node, relay: f.relay,
+    intentTxid, seller: [anchor, extra], sign, verify: f.verify });
+  assert.equal(signed.intent.network, 'testnet');
+  assert.equal(Buffer.from(signed.offer.fill_record).subarray(0, 7).toString('hex'),
+    '43415453020202');
+});
+
 test('stale relay, changed carrier and spent anchor stop the local signer', async () => {
   const f = fixture();
   f.setRelayHeight(49);

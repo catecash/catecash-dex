@@ -1,4 +1,5 @@
-// Devnet confirmed-intent wire format. No broadcast or key storage here.
+// Confirmed-intent wire format. No broadcast or key storage here.
+import { INTENT_NETWORKS } from './intent-network.mjs';
 const MAGIC = Buffer.from('CATS');
 const MAX64 = (1n << 64n) - 1n;
 const MAX128 = (1n << 128n) - 1n;
@@ -23,47 +24,51 @@ function get(b, offset, width) {
   return n.toString();
 }
 
-export function encodeIntent({ ticker, amount, nonce, priceCatemoto, expiryHeight }) {
+export function encodeIntent({ ticker, amount, nonce, priceCatemoto, expiryHeight }, network = 'devnet') {
+  const tag = INTENT_NETWORKS[network]?.tag;
+  if (!tag) throw Error('unsupported intent network');
   if (!TICKER.test(ticker)) throw Error('invalid ticker');
   const tick = Buffer.alloc(8); tick.write(ticker, 'ascii');
-  return Buffer.concat([MAGIC, Buffer.from([2, 1, 1]), tick,
+  return Buffer.concat([MAGIC, Buffer.from([2, 1, tag]), tick,
     put(uint(amount, MAX128, true), 16), put(uint(nonce, MAX64), 8),
     put(uint(priceCatemoto, MAX64, true), 8), put(uint(expiryHeight, 0xffffffffn, true), 4)]);
 }
 
-export function encodeFill({ intentTxid, intentVout }) {
+export function encodeFill({ intentTxid, intentVout }, network = 'devnet') {
+  const tag = INTENT_NETWORKS[network]?.tag;
+  if (!tag) throw Error('unsupported intent network');
   if (!TXID.test(intentTxid) || intentVout !== '1') throw Error('invalid intent outpoint');
-  return Buffer.concat([MAGIC, Buffer.from([2, 2, 1]),
+  return Buffer.concat([MAGIC, Buffer.from([2, 2, tag]),
     Buffer.from(intentTxid, 'hex'), put(1n, 4)]);
 }
 
-export function decodeIntent(bytes) {
+export function decodeIntent(bytes, network = 'devnet') {
   const b = Buffer.from(bytes);
-  if (b.length !== 51 || !b.subarray(0, 4).equals(MAGIC) || b[4] !== 2 || b[5] !== 1 || b[6] !== 1)
+  if (b.length !== 51 || !b.subarray(0, 4).equals(MAGIC) || b[4] !== 2 || b[5] !== 1 || b[6] !== INTENT_NETWORKS[network]?.tag)
     return null;
   const tick = b.subarray(7, 15), end = tick.indexOf(0);
   const ticker = tick.subarray(0, end < 0 ? 8 : end).toString('ascii');
   if (!TICKER.test(ticker) || (end >= 0 && tick.subarray(end).some(x => x !== 0))) return null;
   const intent = { ticker, amount: get(b, 15, 16), nonce: get(b, 31, 8),
     priceCatemoto: get(b, 39, 8), expiryHeight: get(b, 47, 4) };
-  try { return encodeIntent(intent).equals(b) ? intent : null; } catch { return null; }
+  try { return encodeIntent(intent, network).equals(b) ? intent : null; } catch { return null; }
 }
 
-export function decodeFill(bytes) {
+export function decodeFill(bytes, network = 'devnet') {
   const b = Buffer.from(bytes);
-  if (b.length !== 43 || !b.subarray(0, 4).equals(MAGIC) || b[4] !== 2 || b[5] !== 2 || b[6] !== 1)
+  if (b.length !== 43 || !b.subarray(0, 4).equals(MAGIC) || b[4] !== 2 || b[5] !== 2 || b[6] !== INTENT_NETWORKS[network]?.tag)
     return null;
   const fill = { intentTxid: b.subarray(7, 39).toString('hex'), intentVout: get(b, 39, 4) };
-  try { return encodeFill(fill).equals(b) ? fill : null; } catch { return null; }
+  try { return encodeFill(fill, network).equals(b) ? fill : null; } catch { return null; }
 }
 
-export function intentRecordFromOutput(scriptHex) {
+export function intentRecordFromOutput(scriptHex, network = 'devnet') {
   if (typeof scriptHex !== 'string' || scriptHex.length % 2 || !/^[0-9a-f]+$/i.test(scriptHex)) return null;
   const script = Buffer.from(scriptHex, 'hex');
   if (script[0] !== 0x6a || script.length < 3 || script[1] !== script.length - 2) return null;
   const payload = script.subarray(2);
-  const intent = decodeIntent(payload);
+  const intent = decodeIntent(payload, network);
   if (intent) return { kind: 'intent', ...intent };
-  const fill = decodeFill(payload);
+  const fill = decodeFill(payload, network);
   return fill ? { kind: 'fill', ...fill } : null;
 }

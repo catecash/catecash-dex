@@ -30,6 +30,21 @@ test('DEX signing readiness requires an accepted intent at the node tip', async 
   await assert.rejects(requireAcceptedIntent(f.node, f.relay, txid), { code: 'relay_stale' });
 });
 
+test('Testnet signing accepts only a Testnet relay and genesis', async () => {
+  const node = { async call(method, params = []) {
+    if (method === 'getblockcount') return 10;
+    if (method === 'getblockhash') return params[0] === 0
+      ? '15999c77e978a180c2f3fe2ec8478f8123e5c923f20bedaaf1b156fc38c4dda2' : hash;
+    throw Error(method);
+  } };
+  let network = 'testnet';
+  const relay = { async status() { return { network, scannedHeight: 10, scannedHash: hash }; },
+    async intent() { return { ...accepted, network }; } };
+  assert.equal((await requireAcceptedIntent(node, relay, txid)).network, 'testnet');
+  network = 'devnet';
+  await assert.rejects(requireAcceptedIntent(node, relay, txid), { code: 'relay_stale' });
+});
+
 test('expired, absent, or differently identified intent cannot authorize signing', async () => {
   const f = fixture();
   f.setIntent({ ...accepted, status: 'expired' });

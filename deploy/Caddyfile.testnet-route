@@ -1,0 +1,9 @@
+# Insert inside the relay-testnet.catecash.com site block after the token routes.
+handle_path /dex/* {
+    header Access-Control-Allow-Origin "*"
+    header Access-Control-Allow-Methods "GET, POST, OPTIONS"
+    header Access-Control-Allow-Headers "Content-Type"
+    @preflight method OPTIONS
+    respond @preflight 204
+    reverse_proxy 127.0.0.1:3033
+}

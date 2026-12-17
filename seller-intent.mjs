@@ -3,8 +3,8 @@
 import { createHash } from 'node:crypto';
 import { encodeIntent, encodeFill } from './intent-record.mjs';
 import { requireAcceptedIntent } from './intent-gate.mjs';
+import { intentNetwork } from './intent-network.mjs';
 
-const DEVNET_GENESIS = '6b9c4d783359202111571c123309b2c0511d1bf9036f74dee4921f04e1f0a9cf';
 const TXID = /^[0-9a-f]{64}$/;
 const ACCOUNT = /^[0-9a-f]{40}$/;
 const fail = code => Object.assign(Error(code), { code });
@@ -48,9 +48,10 @@ export async function buildSellerIntent({ node, source, terms, anchorZat, feeZat
       !Number.isSafeInteger(feeZat) || feeZat <= 0) throw fail('invalid_intent_request');
   if (!terms || Object.keys(terms).sort().join(',') !==
       'amount,expiryHeight,nonce,priceCatemoto,ticker') throw fail('invalid_intent_terms');
-  if (await node.call('getblockhash', [0]) !== DEVNET_GENESIS) throw fail('wrong_network');
+  const network = intentNetwork(await node.call('getblockhash', [0]));
+  if (!network) throw fail('wrong_network');
   const tip = await node.call('getblockcount');
-  const record = encodeIntent(terms);
+  const record = encodeIntent(terms, network);
   if (!Number.isSafeInteger(tip) || tip < 1 || tip >= Number(terms.expiryHeight))
     throw fail('intent_expired');
   await confirmedCoin(node, source, coinOwner(source));
@@ -67,7 +68,7 @@ async function acceptedSellerContext({ node, relay, intentTxid, seller, minConfi
       coinOwner(seller[1]) !== accepted.seller) throw fail('wrong_seller_coin');
   const record = encodeIntent({ ticker: accepted.ticker, amount: accepted.amount,
     nonce: accepted.nonce, priceCatemoto: accepted.priceCatemoto,
-    expiryHeight: String(accepted.expiryHeight) });
+    expiryHeight: String(accepted.expiryHeight) }, accepted.network);
   const intentTx = await node.call('getrawtransaction', [intentTxid, 1]);
   if (!Number.isSafeInteger(intentTx?.confirmations) || intentTx.confirmations < minConfirmations ||
       intentTx.vout?.[0]?.valueZat !== 0 ||
@@ -91,7 +92,7 @@ export async function signAcceptedIntentOffer({ node, relay, intentTxid, seller,
     seller, minConfirmations });
   const offer = await sign({ operation: 'seller_sign_intent_fill', seller,
     intent_hex: record.toString('hex'), intent_txid: intentTxid });
-  const expectedFill = encodeFill({ intentTxid, intentVout: '1' });
+  const expectedFill = encodeFill({ intentTxid, intentVout: '1' }, accepted.network);
   if (!offer || !Array.isArray(offer.intent_record) ||
       !Buffer.from(offer.intent_record).equals(record) ||
       !Array.isArray(offer.intent_txid) ||
@@ -116,7 +117,7 @@ export async function validateAcceptedIntentOffer({ node, relay, offer, verify,
   const intentTxid = Buffer.from(offer.intent_txid).toString('hex');
   const { accepted, record } = await acceptedSellerContext({ node, relay, intentTxid,
     seller: offer.seller, minConfirmations });
-  const fill = encodeFill({ intentTxid, intentVout: '1' });
+  const fill = encodeFill({ intentTxid, intentVout: '1' }, accepted.network);
   const price = Number(accepted.priceCatemoto);
   const payout = offer.seller[0].value_zat + offer.seller[1].value_zat + price;
   if (!Array.isArray(offer.intent_record) || !Buffer.from(offer.intent_record).equals(record) ||

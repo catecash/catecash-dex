@@ -1,0 +1,20 @@
+[Unit]
+Description=Loopback SSH tunnel to Catecash Testnet DEX
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=catescan
+Group=catescan
+ExecStart=/usr/bin/ssh -N -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -i /etc/catescan/tunnel_ed25519 -L 127.0.0.1:3033:127.0.0.1:18090 catescan-tunnel@91.99.162.121
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
